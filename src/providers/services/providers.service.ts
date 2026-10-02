@@ -46,6 +46,7 @@ import { UpdateProviderDto } from '../dtos/update-provider.dto'
 import { ProviderOption } from '../entities/provider-option.entity'
 import { ProviderOptionDto } from '../dtos/provider-option.dto'
 import { nestKeys } from '../../common/utils/nest-keys'
+import { redactHeaders, redactObject, redactPayload } from '../../common/utils/redact'
 import { PaginationDto } from '../../common/dtos/pagination.dto'
 import { isNullOrEmpty, stringifyId } from '../../common/utils/shared.utils'
 
@@ -55,6 +56,22 @@ const EXTERNAL_REQUESTS_TTL_SECONDS = Number(process.env.EXTERNAL_REQUESTS_TTL_S
 
 // The highest total countExternalRequests reports; above it the total is flagged as capped.
 export const EXTERNAL_REQUESTS_COUNT_CAP = 1000
+
+// Masks credentials in a stored external request on the way out, so documents
+// written before redaction was added on write are not served verbatim either.
+function redactExternalRequest<T> (doc: T): T {
+  const redacted: any = { ...doc }
+  if (redacted.headers !== undefined) {
+    redacted.headers = redactHeaders(redacted.headers)
+  }
+  if (redacted.body !== undefined) {
+    redacted.body = redactObject(redacted.body)
+  }
+  if (redacted.payload !== undefined) {
+    redacted.payload = redactPayload(redacted.payload)
+  }
+  return redacted
+}
 
 @Injectable()
 export class ProvidersService implements OnModuleInit {
@@ -431,8 +448,9 @@ export class ProvidersService implements OnModuleInit {
       status,
       method,
       url,
-      headers: nestKeys(headers),
-      body: nestKeys(body), // Nest keys to ensure MongoDB safety
+      // Engines forward whatever their interceptor sees, credentials included
+      headers: nestKeys(redactHeaders(headers)),
+      body: nestKeys(redactObject(body)), // Nest keys to ensure MongoDB safety
       partitionKey: buildExternalRequestPartitionKey(provider, undefined, createdAt)
     }
 
@@ -446,7 +464,7 @@ export class ProvidersService implements OnModuleInit {
     }
 
     if (payload !== undefined) {
-      rawData.payload = payload
+      rawData.payload = redactPayload(payload)
     }
 
     this.providerExternalRequestsV3Model.create(rawData, (error) => {
@@ -499,7 +517,7 @@ export class ProvidersService implements OnModuleInit {
       this.providerExternalRequestsV3Model.find(query, { __v: 0 }, { lean: true }),
       this.providerExternalRequestsModel.find(query, { __v: 0 }, { lean: true })
     ])
-    return [...v3Docs, ...v2Docs].map(stringifyId)
+    return [...v3Docs, ...v2Docs].map((doc) => redactExternalRequest(stringifyId(doc)))
   }
 
   async findExternalRequests (
@@ -524,7 +542,7 @@ export class ProvidersService implements OnModuleInit {
       (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
     )
     const skip = (page - 1) * limit
-    return merged.slice(skip, skip + limit).map(stringifyId)
+    return merged.slice(skip, skip + limit).map((doc) => redactExternalRequest(stringifyId(doc)))
   }
 
   async findExternalRequestById (
@@ -535,7 +553,7 @@ export class ProvidersService implements OnModuleInit {
     if (doc === null) {
       throw new NotFoundException(`The external request ${id} doesn't exist`)
     } else {
-      return stringifyId(doc)
+      return redactExternalRequest(stringifyId(doc))
     }
   }
 
