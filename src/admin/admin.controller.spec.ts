@@ -3,7 +3,7 @@ import { AdminController } from './admin.controller'
 import {
   ProviderConfigurationsService,
 } from '../providers/services/provider-configurations.service'
-import { IntegrationsService } from '../integrations/integrations.service'
+import { IntegrationEngineError, IntegrationsService } from '../integrations/integrations.service'
 import { EventSubscriptionService } from '../events/services/event-subscription.service'
 import { OrganizationsService } from '../organizations/services/organizations.service'
 import { getRepositoryToken } from '@nestjs/typeorm'
@@ -935,7 +935,7 @@ describe('AdminController', () => {
     }
     const integrationsRepositoryMock = {
       createQueryBuilder: jest.fn(() => queryBuilder),
-      findOne: jest.fn(),
+      exists: jest.fn(),
     }
     const reply = (): any => {
       const res: any = { status: jest.fn(() => res), send: jest.fn(() => res) }
@@ -945,7 +945,7 @@ describe('AdminController', () => {
     beforeEach(() => {
       Object.values(integrationsServiceMock).forEach((mock) => mock.mockReset())
       queryBuilder.getOne.mockReset()
-      integrationsRepositoryMock.findOne.mockReset()
+      integrationsRepositoryMock.exists.mockReset()
       ;(adminController as any).integrationsService = integrationsServiceMock
       ;(adminController as any).integrationsRepository = integrationsRepositoryMock
     })
@@ -980,7 +980,9 @@ describe('AdminController', () => {
 
     it('answers a failed start with its message, as before', async () => {
       integrationsServiceMock.findOne.mockResolvedValue(integrationIn(IntegrationStatus.STOPPED))
-      integrationsServiceMock.start.mockResolvedValue(new Error('Error starting integration integration-id'))
+      integrationsServiceMock.start.mockResolvedValue(
+        new IntegrationEngineError('Error starting integration integration-id', 'engine unreachable'),
+      )
       const res = reply()
 
       await adminController.startIntegration(res, 'integration-id', jwt)
@@ -989,18 +991,18 @@ describe('AdminController', () => {
       expect(res.send).toHaveBeenCalledWith({ error: 'Error starting integration integration-id' })
     })
 
-    it('reads the log of an integration, deleted or not', async () => {
+    it('reads the log of an integration, deleted or not, without loading it', async () => {
       const page = { total: 1, page: 2, limit: 5, data: [{ id: 1 }] }
-      integrationsRepositoryMock.findOne.mockResolvedValue(integrationIn(IntegrationStatus.STOPPED))
+      integrationsRepositoryMock.exists.mockResolvedValue(true)
       integrationsServiceMock.findLog.mockResolvedValue(page)
 
       await expect(adminController.getIntegrationLog('integration-id', { page: 2, limit: 5 })).resolves.toEqual(page)
-      expect(integrationsRepositoryMock.findOne).toHaveBeenCalledWith({ where: { id: 'integration-id' }, withDeleted: true })
+      expect(integrationsRepositoryMock.exists).toHaveBeenCalledWith({ where: { id: 'integration-id' }, withDeleted: true })
       expect(integrationsServiceMock.findLog).toHaveBeenCalledWith('integration-id', 2, 5)
     })
 
     it('answers 404 for the log of an integration that does not exist', async () => {
-      integrationsRepositoryMock.findOne.mockResolvedValue(null)
+      integrationsRepositoryMock.exists.mockResolvedValue(false)
 
       await expect(adminController.getIntegrationLog('missing', { page: 1, limit: 10 })).rejects.toThrow(
         new NotFoundException('The integration was not found'),

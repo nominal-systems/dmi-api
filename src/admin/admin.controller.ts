@@ -345,11 +345,13 @@ export class AdminController {
     @Param('id') integrationId: string,
     @Query() params: PaginationDto,
   ): Promise<PaginationResult<IntegrationLogEntry>> {
-    const integration = await this.integrationsRepository.findOne({
+    // exists, not findOne: loading the integration would decrypt its options (@AfterLoad), which the log does not
+    // need, and which would fail the read for an integration whose options cannot be decrypted
+    const integrationExists = await this.integrationsRepository.exists({
       where: { id: integrationId },
       withDeleted: true,
     })
-    if (integration === null) {
+    if (!integrationExists) {
       throw new NotFoundException('The integration was not found')
     }
     return await this.integrationsService.findLog(integrationId, params.page, params.limit)

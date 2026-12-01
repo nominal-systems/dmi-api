@@ -535,11 +535,18 @@ export class IntegrationsService {
 
   /**
    * Records the delete of integrations that were soft-deleted elsewhere: with their provider configuration, which
-   * deletes them without this service (#306).
+   * deletes them without this service and without stopping them (#306). A running one's entry says so, as the entry
+   * of a delete whose stop failed does: the engine may still be polling for it.
    */
-  async recordDeletes(integrationIds: string[], actor: IntegrationActor): Promise<void> {
-    for (const integrationId of integrationIds) {
-      await this.record(integrationId, IntegrationLogAction.DELETE, actor, undefined)
+  async recordDeletes(integrations: Integration[], actor: IntegrationActor): Promise<void> {
+    for (const integration of integrations) {
+      const notStopped =
+        integration.status === IntegrationStatus.RUNNING
+          ? new Error(
+              `Integration ${integration.id} was RUNNING and was not stopped: the engine may still be polling for it`,
+            )
+          : undefined
+      await this.record(integration.id, IntegrationLogAction.DELETE, actor, notStopped)
     }
   }
 
@@ -591,8 +598,8 @@ export class IntegrationsService {
         integrationId,
         action,
         actorType: actor.type,
-        actor: actor.name,
-        error: error === undefined ? null : describeLoggedError(error),
+        actor: clamp(actor.name, LOG_ACTOR_MAX_LENGTH),
+        error: error === undefined ? null : clamp(describeLoggedError(error), LOG_ERROR_MAX_LENGTH),
       })
     } catch (e) {
       this.logger.error(
@@ -601,7 +608,8 @@ export class IntegrationsService {
     }
   }
 
-  async doStop(integration: Integration): Promise<Error | undefined> {
+  /** The bare engine call, unrecorded: callers go through stop, restart or doDelete, which record it. */
+  private async doStop(integration: Integration): Promise<Error | undefined> {
     try {
       // Notify engine to remove jobs
       const { message, messagePattern } = ieMessageBuilder(
@@ -623,11 +631,14 @@ export class IntegrationsService {
         status: IntegrationStatus.STOPPED,
       })
     } catch (e) {
-      return new IntegrationEngineError(`Error stopping integration ${integration.id}`, describeError(e))
+      const error = new IntegrationEngineError(`Error stopping integration ${integration.id}`, describeError(e))
+      this.logger.warn(`${error.message}: ${error.reason}`)
+      return error
     }
   }
 
-  async doStart(
+  /** The bare engine call, unrecorded: callers go through start or restart, which record it. */
+  private async doStart(
     integrationId: string,
     providerConfiguration,
     integrationOptions,
@@ -649,7 +660,9 @@ export class IntegrationsService {
       await this.client.send(messagePattern, message).toPromise()
       await this.integrationsRepository.update(integrationId, { status: IntegrationStatus.RUNNING })
     } catch (e) {
-      return new IntegrationEngineError(`Error starting integration ${integrationId}`, describeError(e))
+      const error = new IntegrationEngineError(`Error starting integration ${integrationId}`, describeError(e))
+      this.logger.warn(`${error.message}: ${error.reason}`)
+      return error
     }
   }
 
@@ -740,6 +753,16 @@ export class IntegrationsService {
       }
     }
   }
+}
+
+// The log's columns: `actor` is a varchar(255), and `error` a text that an engine's answer could overflow. A value
+// too long for its column would fail the insert, and with it the entry.
+export const LOG_ACTOR_MAX_LENGTH = 255
+export const LOG_ERROR_MAX_LENGTH = 4000
+const TRUNCATED = ' … [truncated]'
+
+function clamp (text: string, maxLength: number): string {
+  return text.length <= maxLength ? text : `${text.slice(0, maxLength - TRUNCATED.length)}${TRUNCATED}`
 }
 
 // What an integration's log says about a failure: the message, and the engine's reason when there is one

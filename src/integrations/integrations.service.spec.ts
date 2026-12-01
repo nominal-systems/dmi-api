@@ -1,4 +1,9 @@
-import { IntegrationsService, ORGANIZATION_STARTABLE_STATUSES } from './integrations.service'
+import {
+  IntegrationsService,
+  LOG_ACTOR_MAX_LENGTH,
+  LOG_ERROR_MAX_LENGTH,
+  ORGANIZATION_STARTABLE_STATUSES,
+} from './integrations.service'
 import { Test, TestingModule } from '@nestjs/testing'
 import { ConfigService } from '@nestjs/config'
 import { Integration } from './entities/integration.entity'
@@ -793,13 +798,56 @@ describe('IntegrationsService', () => {
       ])
     })
 
-    it('records the deletes of integrations deleted with their provider configuration', async () => {
-      await integrationsService.recordDeletes(['a', 'b'], organizationActor(organization))
+    it('records the deletes of integrations deleted with their provider configuration, and says a running one was not stopped', async () => {
+      await integrationsService.recordDeletes(
+        [
+          { id: 'a', status: IntegrationStatus.STOPPED },
+          { id: 'b', status: IntegrationStatus.RUNNING },
+        ] as any,
+        organizationActor(organization),
+      )
 
       expect(entries()).toEqual([
         { ...entry(IntegrationLogAction.DELETE, IntegrationActorType.ORGANIZATION, 'Org One'), integrationId: 'a' },
-        { ...entry(IntegrationLogAction.DELETE, IntegrationActorType.ORGANIZATION, 'Org One'), integrationId: 'b' },
+        {
+          ...entry(
+            IntegrationLogAction.DELETE,
+            IntegrationActorType.ORGANIZATION,
+            'Org One',
+            'Integration b was RUNNING and was not stopped: the engine may still be polling for it',
+          ),
+          integrationId: 'b',
+        },
       ])
+      expect(clientProxyMock.send).not.toHaveBeenCalled()
+    })
+
+    it('cuts an error or an actor too long for its column, so that the entry is still written', async () => {
+      clientProxyMock.send.mockImplementation(rejects('x'.repeat(70_000)))
+
+      await integrationsService.start(integrationIn(IntegrationStatus.STOPPED), adminActor('a'.repeat(300)))
+
+      const [row] = entries()
+      expect({ actor: row.actor.length, error: row.error.length }).toEqual({
+        actor: LOG_ACTOR_MAX_LENGTH,
+        error: LOG_ERROR_MAX_LENGTH,
+      })
+      expect(row.error.startsWith('Error starting integration integration-id: xxx')).toBe(true)
+      expect(row.error.endsWith(' … [truncated]')).toBe(true)
+    })
+
+    it("logs the engine's reason for a start or stop that failed, beside the entry", async () => {
+      const warn = jest.spyOn((integrationsService as any).logger, 'warn').mockImplementation(() => undefined)
+      clientProxyMock.send.mockImplementation(rejects('engine unreachable'))
+
+      await integrationsService.start(integrationIn(IntegrationStatus.STOPPED), admin)
+      await integrationsService.stop(integrationIn(IntegrationStatus.RUNNING), admin)
+
+      expect(warn.mock.calls.map(([message]) => message)).toEqual([
+        'Error starting integration integration-id: engine unreachable',
+        'Error stopping integration integration-id: engine unreachable',
+      ])
+      warn.mockRestore()
     })
 
     it('reads the log newest first, a page at a time', async () => {

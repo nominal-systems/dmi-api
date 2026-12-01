@@ -120,7 +120,7 @@ describe('ProviderConfigurationsService', () => {
 
     await service.delete({ id: 'config' }, actor)
 
-    expect(integrationsRepositoryMock.softDelete).toHaveBeenCalledWith(['int-live', 'int-deleted-before'])
-    expect(integrationsServiceMock.recordDeletes).toHaveBeenCalledWith(['int-live'], actor)
+    expect(integrationsRepositoryMock.softDelete).toHaveBeenCalledWith(['int-live'])
+    expect(integrationsServiceMock.recordDeletes).toHaveBeenCalledWith([{ id: 'int-live', deletedAt: null }], actor)
   })
 })

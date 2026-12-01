@@ -121,15 +121,13 @@ export class ProviderConfigurationsService {
     await this.providerConfigurationRepository.softDelete(providerConfig.id)
     this.logger.log(`Delete ProviderConfiguration: ${providerConfig.id}`)
 
-    // Delete linked integrations
-    if (providerConfig.integrations.length > 0) {
-      const integrationIds = providerConfig.integrations.map((i) => i.id)
+    // Delete linked integrations. The relation is loaded without the soft-deleted ones; the filter keeps it so.
+    const integrations = providerConfig.integrations.filter((integration) => integration.deletedAt == null)
+    if (integrations.length > 0) {
+      const integrationIds = integrations.map((i) => i.id)
       await this.integrationsRepository.softDelete(integrationIds)
       this.logger.log(`Deleted Integrations: ${integrationIds.join(',')}`)
-      await this.integrationsService.recordDeletes(
-        providerConfig.integrations.filter((integration) => integration.deletedAt == null).map((i) => i.id),
-        actor,
-      )
+      await this.integrationsService.recordDeletes(integrations, actor)
     }
   }
 
