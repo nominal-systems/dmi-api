@@ -80,6 +80,7 @@ import {
   InternalEventLoggingService,
 } from '../internal-event-logging/internal-event-logging.service'
 import { AdminGuard } from '../common/guards/admin.guard'
+import { Attachment } from '../common/entities/attachment.entity'
 
 const ALLOWED_EVENTS_STATS_GROUP_BY = new Set([
   'type',
@@ -940,6 +941,33 @@ export class AdminController {
       createdAt: event.createdAt,
       deliveries: deliveries.map(toDeliveryResponse),
     }
+  }
+
+  @Get('reports/:reportId/presentedForm')
+  async getReportPresentedForm (
+    @Param('reportId', ParseUUIDPipe) reportId: string,
+  ): Promise<Attachment[]> {
+    return await this.reportsService.getPresentedFormForAdmin(reportId)
+  }
+
+  @Get('reports/:reportId/presentedForm/:attachmentId')
+  async getReportPresentedFormAttachment (
+    @Res() res: Response,
+    @Param('reportId', ParseUUIDPipe) reportId: string,
+    @Param('attachmentId', ParseUUIDPipe) attachmentId: string,
+  ): Promise<void> {
+    const attachment = await this.reportsService.getPresentedFormAttachmentForAdmin(reportId, attachmentId)
+
+    if (attachment.data == null || attachment.data === '') {
+      throw new NotFoundException(`Attachment '${attachmentId}' has no stored data`)
+    }
+
+    const contentType = attachment.contentType == null ? 'application/octet-stream' : attachment.contentType
+    const data = Buffer.from(attachment.data, 'base64')
+    res.header('Content-Disposition', `attachment; filename=${attachment.id}`)
+    res.header('Content-Type', contentType)
+    res.header('X-Content-Type-Options', 'nosniff')
+    res.send(data)
   }
 
   @Get('orders/stats')

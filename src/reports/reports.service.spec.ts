@@ -2170,7 +2170,7 @@ describe('ReportsService', () => {
       presentedFrom: [{ contentType: 'application/pdf', data: 'pdf' }]
     }) as unknown as Report
 
-    it('should build a report:created event that carries the PDF', () => {
+    it('should build a report:created event without the PDF', () => {
       const report = buildReport()
 
       expect(reportsService.buildReportEvent(report, integration, EventType.REPORT_CREATED)).toEqual({
@@ -2182,7 +2182,7 @@ describe('ReportsService', () => {
         accessionId: 'REQ-1',
         data: { practice: integration.practice, orderId: 'order-1', reportId: 'report-1', report }
       })
-      expect(report.presentedFrom).toHaveLength(1)
+      expect(report).not.toHaveProperty('presentedFrom')
     })
 
     it('should build a report:updated event without the PDF', () => {
@@ -3505,9 +3505,21 @@ describe('ReportsService', () => {
           },
           testResultsSet: []
         } as unknown as Report])
+        // buildReportEvent strips presentedFrom from the same object after saving
+        const savedReports: Report[] = []
+        ;(reportsRepositoryMock.save as jest.Mock).mockImplementation(async (report: Report) => {
+          savedReports.push(JSON.parse(JSON.stringify(report)))
+        })
         await reportsService.handleExternalResults(externalResult)
 
-        // TODO(gb): test that the PDF has in fact been attached to the report
+        // The PDF must be persisted on the report before the event is built
+        expect(savedReports).toHaveLength(1)
+        expect(savedReports[0].presentedFrom).toEqual([
+          expect.objectContaining({
+            contentType: 'application/pdf',
+            data: 'baseEncodedPdfData'
+          })
+        ])
 
         // It should not include the PDF data in the report event
         expect(eventsServiceMock.addEvent).toBeCalledTimes(1)
@@ -3515,7 +3527,7 @@ describe('ReportsService', () => {
           type: EventType.REPORT_UPDATED,
           data: expect.objectContaining({
             report: expect.not.objectContaining({
-              presentedForm: expect.any(Object)
+              presentedFrom: expect.any(Object)
             })
           })
         }))
@@ -3527,16 +3539,28 @@ describe('ReportsService', () => {
         // A result with no order information reconciles into nothing: it gets a
         // fresh order and a fresh report rather than reusing one by externalId.
         ordersServiceMock.findOneByExternalId.mockResolvedValueOnce(null)
+        // buildReportEvent strips presentedFrom from the same object after saving
+        const savedReports: Report[] = []
+        ;(reportsRepositoryMock.save as jest.Mock).mockImplementation(async (report: Report) => {
+          savedReports.push(JSON.parse(JSON.stringify(report)))
+        })
         await reportsService.handleExternalResults(externalResult)
 
-        // TODO(gb): test that the PDF has in fact been attached to the report
+        // The PDF must be persisted on the report before the event is built
+        expect(savedReports).toHaveLength(1)
+        expect(savedReports[0].presentedFrom).toEqual([
+          expect.objectContaining({
+            contentType: 'application/pdf',
+            data: 'baseEncodedPdfData'
+          })
+        ])
 
         // It should not include the PDF data in the report event
         expect(eventsServiceMock.addEvent).toBeCalledWith(expect.objectContaining({
           type: EventType.REPORT_CREATED,
           data: expect.objectContaining({
             report: expect.not.objectContaining({
-              presentedForm: expect.any(Object)
+              presentedFrom: expect.any(Object)
             })
           })
         }))
@@ -3900,6 +3924,95 @@ describe('ReportsService', () => {
         const report = { id: 'report-1' }
         makeQbSpy(found('org-1', report))
         await expect(reportsService.findForOrder('order-1', organization)).resolves.toBe(report)
+      })
+    })
+  })
+
+  describe('admin presented form reads', () => {
+    const makeAdminQbSpy = (report: unknown): any => {
+      const qb: any = {
+        leftJoin: jest.fn().mockReturnThis(),
+        leftJoinAndSelect: jest.fn().mockReturnThis(),
+        addSelect: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        getOne: jest.fn().mockResolvedValue(report)
+      }
+      ;(reportsRepositoryMock.createQueryBuilder as jest.Mock).mockReturnValue(qb)
+      return qb
+    }
+
+    describe('getPresentedFormForAdmin()', () => {
+      it('returns the attachments of any organization without loading their data', async () => {
+        const presentedFrom = [{ id: 'attachment-1', contentType: 'application/pdf', uri: 'https://example.com/a.pdf' }]
+        const qb = makeAdminQbSpy({ id: 'report-1', presentedFrom })
+
+        await expect(reportsService.getPresentedFormForAdmin('report-1')).resolves.toBe(presentedFrom)
+        expect(qb.leftJoin).toHaveBeenCalledWith('report.presentedFrom', 'presentedFrom')
+        expect(qb.addSelect).toHaveBeenCalledWith(['presentedFrom.id', 'presentedFrom.contentType', 'presentedFrom.uri'])
+        expect(qb.leftJoinAndSelect).not.toHaveBeenCalled()
+        expect(qb.where).toHaveBeenCalledWith('report.id = :reportId', { reportId: 'report-1' })
+      })
+
+      it('throws NotFoundException when the report does not exist', async () => {
+        makeAdminQbSpy(null)
+
+        await expect(reportsService.getPresentedFormForAdmin('report-1')).rejects.toThrow(
+          new NotFoundException("Report 'report-1' not found")
+        )
+      })
+
+      it('throws NotFoundException when the report has no attachments', async () => {
+        makeAdminQbSpy({ id: 'report-1', presentedFrom: [] })
+
+        await expect(reportsService.getPresentedFormForAdmin('report-1')).rejects.toThrow(
+          new NotFoundException("Presented form for report 'report-1' not found")
+        )
+      })
+    })
+
+    describe('getPresentedFormAttachmentForAdmin()', () => {
+      const attachmentId = '3f1c2b9a-7d4e-4a6b-8c5d-2e9f0a1b3c4d'
+
+      it('returns the matching attachment, matching the UUID case-insensitively', async () => {
+        const attachment = { id: attachmentId.toUpperCase(), data: 'pdf' }
+        const qb = makeAdminQbSpy({ id: 'report-1', presentedFrom: [attachment] })
+
+        await expect(
+          reportsService.getPresentedFormAttachmentForAdmin('report-1', attachmentId)
+        ).resolves.toBe(attachment)
+        expect(qb.leftJoinAndSelect).toHaveBeenCalledWith(
+          'report.presentedFrom',
+          'presentedFrom',
+          'presentedFrom.id = :attachmentId',
+          { attachmentId }
+        )
+        expect(qb.where).toHaveBeenCalledWith('report.id = :reportId', { reportId: 'report-1' })
+      })
+
+      it('throws NotFoundException when the report does not exist', async () => {
+        makeAdminQbSpy(null)
+
+        await expect(
+          reportsService.getPresentedFormAttachmentForAdmin('report-1', attachmentId)
+        ).rejects.toThrow(new NotFoundException("Report 'report-1' not found"))
+      })
+
+      it('throws NotFoundException when the presented form does not exist', async () => {
+        makeAdminQbSpy({ id: 'report-1', presentedFrom: null })
+
+        await expect(
+          reportsService.getPresentedFormAttachmentForAdmin('report-1', attachmentId)
+        ).rejects.toThrow(new NotFoundException("Presented form for report 'report-1' not found"))
+      })
+
+      it('throws NotFoundException when the attachment is not in the presented form', async () => {
+        makeAdminQbSpy({ id: 'report-1', presentedFrom: [{ id: 'another-attachment' }] })
+
+        await expect(
+          reportsService.getPresentedFormAttachmentForAdmin('report-1', attachmentId)
+        ).rejects.toThrow(
+          new NotFoundException(`Attachment '${attachmentId}' not found in presented form of report 'report-1'`)
+        )
       })
     })
   })

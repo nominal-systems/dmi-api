@@ -23,7 +23,9 @@ import { EventsStatsDto } from './dtos/events-stats.dto'
 import { MAX_EVENTS_STATS_RANGE_DAYS, MAX_EVENTS_STATS_RANGE_MS } from './admin-utils'
 import { PaginationResult } from '../common/classes/pagination-result'
 import { ProviderExternalRequests } from '../providers/entities/provider-external-requests.entity'
-import { ArgumentMetadata, BadRequestException, ValidationPipe } from '@nestjs/common'
+import { ArgumentMetadata, BadRequestException, NotFoundException, ValidationPipe } from '@nestjs/common'
+import { FastifyAdapter, NestFastifyApplication } from '@nestjs/platform-fastify'
+import { Response } from 'express'
 import { PAGINATION_PAGE_LIMIT } from '../common/constants/pagination.constant'
 import {
   InternalEventLoggingService,
@@ -33,6 +35,8 @@ import { RepublishReportDto } from './dtos/republish-report.dto'
 import { OidcAuthGuard } from '../common/guards/oidc-auth.guard'
 import { AdminJwtAuthGuard } from '../common/guards/admin-jwt-auth.guard'
 import { OktaJwtAuthGuard } from '../common/guards/okta-jwt-auth.guard'
+import { AdminGuard } from '../common/guards/admin.guard'
+import { AdminJwtStrategy } from '../common/auth/admin-jwt.strategy'
 import { ProviderConfiguration } from '../providers/entities/provider-configuration.entity'
 
 describe('AdminController', () => {
@@ -502,6 +506,249 @@ describe('AdminController', () => {
       await adminController.republishReport('report-1', {}, user)
 
       expect(reportsServiceMock.republishReportEvent).toHaveBeenCalledWith('report-1', { sourceEventId: undefined, requestedBy })
+    })
+  })
+
+  describe('presented form endpoints', () => {
+    const reportId = '3f1c2b9a-7d4e-4a6b-8c5d-2e9f0a1b3c4d'
+    const attachmentId = '6d2b4c1e-9a3f-4b5c-8d7e-1f2a3b4c5d6e'
+    const pdf = Buffer.from('%PDF-1.4')
+
+    const reportsServiceMock: {
+      getPresentedFormForAdmin: jest.Mock
+      getPresentedFormAttachmentForAdmin: jest.Mock
+    } = {
+      getPresentedFormForAdmin: jest.fn(),
+      getPresentedFormAttachmentForAdmin: jest.fn(),
+    }
+
+    const makeResponse = (): Response => ({ header: jest.fn(), send: jest.fn() } as unknown as Response)
+
+    beforeEach(() => {
+      reportsServiceMock.getPresentedFormForAdmin.mockReset()
+      reportsServiceMock.getPresentedFormAttachmentForAdmin.mockReset()
+      ;(adminController as any).reportsService = reportsServiceMock
+    })
+
+    describe('getReportPresentedForm()', () => {
+      it('should delegate to the admin read and return the attachments', async () => {
+        const attachments = [{ id: attachmentId, contentType: 'application/pdf', uri: 'https://example.com/a.pdf' }]
+        reportsServiceMock.getPresentedFormForAdmin.mockResolvedValueOnce(attachments)
+
+        await expect(adminController.getReportPresentedForm(reportId)).resolves.toBe(attachments)
+        expect(reportsServiceMock.getPresentedFormForAdmin).toHaveBeenCalledWith(reportId)
+      })
+    })
+
+    describe('getReportPresentedFormAttachment()', () => {
+      it('should send the decoded PDF with the attachment headers', async () => {
+        reportsServiceMock.getPresentedFormAttachmentForAdmin.mockResolvedValueOnce({
+          id: attachmentId,
+          contentType: 'application/pdf',
+          data: pdf.toString('base64'),
+        })
+        const res = makeResponse()
+
+        await adminController.getReportPresentedFormAttachment(res, reportId, attachmentId)
+
+        expect(reportsServiceMock.getPresentedFormAttachmentForAdmin).toHaveBeenCalledWith(reportId, attachmentId)
+        expect(res.header).toHaveBeenCalledWith('Content-Disposition', `attachment; filename=${attachmentId}`)
+        expect(res.header).toHaveBeenCalledWith('Content-Type', 'application/pdf')
+        expect(res.header).toHaveBeenCalledWith('X-Content-Type-Options', 'nosniff')
+        expect(res.send).toHaveBeenCalledWith(pdf)
+      })
+
+      it('should default the content type to application/octet-stream', async () => {
+        reportsServiceMock.getPresentedFormAttachmentForAdmin.mockResolvedValueOnce({
+          id: attachmentId,
+          contentType: null,
+          data: pdf.toString('base64'),
+        })
+        const res = makeResponse()
+
+        await adminController.getReportPresentedFormAttachment(res, reportId, attachmentId)
+
+        expect(res.header).toHaveBeenCalledWith('Content-Type', 'application/octet-stream')
+      })
+
+      it('should throw NotFoundException when the attachment has no stored data', async () => {
+        reportsServiceMock.getPresentedFormAttachmentForAdmin.mockResolvedValueOnce({
+          id: attachmentId,
+          contentType: 'application/pdf',
+          data: null,
+        })
+
+        await expect(
+          adminController.getReportPresentedFormAttachment(makeResponse(), reportId, attachmentId)
+        ).rejects.toThrow(new NotFoundException(`Attachment '${attachmentId}' has no stored data`))
+      })
+
+      it('should throw NotFoundException when the attachment has an empty body', async () => {
+        reportsServiceMock.getPresentedFormAttachmentForAdmin.mockResolvedValueOnce({
+          id: attachmentId,
+          contentType: 'application/pdf',
+          data: '',
+        })
+
+        await expect(
+          adminController.getReportPresentedFormAttachment(makeResponse(), reportId, attachmentId)
+        ).rejects.toThrow(new NotFoundException(`Attachment '${attachmentId}' has no stored data`))
+      })
+    })
+
+    describe('over HTTP', () => {
+      let app: NestFastifyApplication
+
+      const providers = (config: Record<string, unknown>): any[] => [
+        { provide: ConfigService, useValue: new ConfigService(config) },
+        { provide: OrganizationsService, useValue: {} },
+        { provide: ProviderConfigurationsService, useValue: {} },
+        { provide: EventsService, useValue: { stats: jest.fn() } },
+        { provide: EventSubscriptionService, useValue: {} },
+        { provide: IntegrationsService, useValue: {} },
+        { provide: getRepositoryToken(Integration), useValue: {} },
+        { provide: getRepositoryToken(Ref), useValue: {} },
+        { provide: getRepositoryToken(ProviderRef), useValue: {} },
+        { provide: getRepositoryToken(ProviderConfiguration), useValue: {} },
+        { provide: getRepositoryToken(Practice), useValue: {} },
+        { provide: RefsService, useValue: {} },
+        { provide: ProvidersService, useValue: {} },
+        { provide: ProviderRefService, useValue: {} },
+        { provide: OrdersService, useValue: {} },
+        { provide: InternalEventLoggingService, useValue: {} },
+        { provide: ReportsService, useValue: reportsServiceMock },
+        OidcAuthGuard,
+        AdminJwtAuthGuard,
+        OktaJwtAuthGuard,
+        AdminJwtStrategy,
+      ]
+
+      const createApp = async (): Promise<NestFastifyApplication> => {
+        const moduleRef = await Test.createTestingModule({
+          controllers: [AdminController],
+          providers: providers({ admin: { authStrategy: 'jwt' }, JWT_SECRET_KEY: 'test-secret' }),
+        }).compile()
+        const nestApp = moduleRef.createNestApplication<NestFastifyApplication>(new FastifyAdapter())
+        await nestApp.init()
+        await nestApp.getHttpAdapter().getInstance().ready()
+        return nestApp
+      }
+
+      describe('without an admin session', () => {
+        beforeAll(async () => {
+          app = await createApp()
+        })
+
+        afterAll(async () => {
+          await app.close()
+        })
+
+        it('should answer 401 for the attachment listing', async () => {
+          const response = await app.inject({ method: 'GET', url: `/admin/reports/${reportId}/presentedForm` })
+
+          expect(response.statusCode).toBe(401)
+          expect(reportsServiceMock.getPresentedFormForAdmin).not.toHaveBeenCalled()
+        })
+
+        it('should answer 401 for an attachment download', async () => {
+          const response = await app.inject({
+            method: 'GET',
+            url: `/admin/reports/${reportId}/presentedForm/${attachmentId}`,
+          })
+
+          expect(response.statusCode).toBe(401)
+          expect(reportsServiceMock.getPresentedFormAttachmentForAdmin).not.toHaveBeenCalled()
+        })
+      })
+
+      describe('with an admin session', () => {
+        beforeAll(async () => {
+          const moduleRef = await Test.createTestingModule({
+            controllers: [AdminController],
+            providers: providers({}),
+          })
+            .overrideGuard(AdminGuard)
+            .useValue({ canActivate: () => true })
+            .compile()
+          app = moduleRef.createNestApplication<NestFastifyApplication>(new FastifyAdapter())
+          await app.init()
+          await app.getHttpAdapter().getInstance().ready()
+        })
+
+        afterAll(async () => {
+          await app.close()
+        })
+
+        it('should list the attachments with 200', async () => {
+          const attachments = [{ id: attachmentId, contentType: 'application/pdf', uri: 'https://example.com/a.pdf' }]
+          reportsServiceMock.getPresentedFormForAdmin.mockResolvedValueOnce(attachments)
+
+          const response = await app.inject({ method: 'GET', url: `/admin/reports/${reportId}/presentedForm` })
+
+          expect(response.statusCode).toBe(200)
+          expect(response.json()).toEqual(attachments)
+          expect(reportsServiceMock.getPresentedFormForAdmin).toHaveBeenCalledWith(reportId)
+        })
+
+        it('should answer 404 when the report or its attachments are not found', async () => {
+          reportsServiceMock.getPresentedFormForAdmin.mockRejectedValueOnce(
+            new NotFoundException(`Presented form for report '${reportId}' not found`)
+          )
+
+          const response = await app.inject({ method: 'GET', url: `/admin/reports/${reportId}/presentedForm` })
+
+          expect(response.statusCode).toBe(404)
+        })
+
+        it('should answer 400 for a non-UUID reportId', async () => {
+          const response = await app.inject({ method: 'GET', url: '/admin/reports/not-a-uuid/presentedForm' })
+
+          expect(response.statusCode).toBe(400)
+          expect(reportsServiceMock.getPresentedFormForAdmin).not.toHaveBeenCalled()
+        })
+
+        it('should download the attachment as binary with 200', async () => {
+          reportsServiceMock.getPresentedFormAttachmentForAdmin.mockResolvedValueOnce({
+            id: attachmentId,
+            contentType: 'application/pdf',
+            data: pdf.toString('base64'),
+          })
+
+          const response = await app.inject({
+            method: 'GET',
+            url: `/admin/reports/${reportId}/presentedForm/${attachmentId}`,
+          })
+
+          expect(response.statusCode).toBe(200)
+          expect(response.headers['content-type']).toBe('application/pdf')
+          expect(response.headers['content-disposition']).toBe(`attachment; filename=${attachmentId}`)
+          expect(response.headers['x-content-type-options']).toBe('nosniff')
+          expect(response.rawPayload).toEqual(pdf)
+        })
+
+        it('should answer 404 when the attachment is not found', async () => {
+          reportsServiceMock.getPresentedFormAttachmentForAdmin.mockRejectedValueOnce(
+            new NotFoundException(`Attachment '${attachmentId}' not found in presented form of report '${reportId}'`)
+          )
+
+          const response = await app.inject({
+            method: 'GET',
+            url: `/admin/reports/${reportId}/presentedForm/${attachmentId}`,
+          })
+
+          expect(response.statusCode).toBe(404)
+        })
+
+        it('should answer 400 for a non-UUID attachmentId', async () => {
+          const response = await app.inject({
+            method: 'GET',
+            url: `/admin/reports/${reportId}/presentedForm/not-a-uuid`,
+          })
+
+          expect(response.statusCode).toBe(400)
+          expect(reportsServiceMock.getPresentedFormAttachmentForAdmin).not.toHaveBeenCalled()
+        })
+      })
     })
   })
 
