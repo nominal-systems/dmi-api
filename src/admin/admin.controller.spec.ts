@@ -19,6 +19,7 @@ import { Practice } from '../practices/entities/practice.entity'
 import { OrdersService } from '../orders/orders.service'
 import { ExternalRequestsQueryDto } from './dtos/external-requests-query.dto'
 import { EventsQueryDto, MAX_EVENTS_PAGE_LIMIT } from './dtos/events-query.dto'
+import { IntegrationLogQueryDto, MAX_INTEGRATION_LOG_PAGE_LIMIT } from './dtos/integration-log-query.dto'
 import { EventsStatsDto } from './dtos/events-stats.dto'
 import { MAX_EVENTS_STATS_RANGE_DAYS, MAX_EVENTS_STATS_RANGE_MS } from './admin-utils'
 import { PaginationResult } from '../common/classes/pagination-result'
@@ -1008,6 +1009,25 @@ describe('AdminController', () => {
         new NotFoundException('The integration was not found'),
       )
       expect(integrationsServiceMock.findLog).not.toHaveBeenCalled()
+    })
+
+    it('reads a page of the log from the query string, and refuses one above the cap', async () => {
+      const validationPipe = new ValidationPipe({
+        transform: true,
+        transformOptions: { enableImplicitConversion: true },
+      })
+      const metadata: ArgumentMetadata = { type: 'query', metatype: IntegrationLogQueryDto }
+
+      await expect(validationPipe.transform({}, metadata)).resolves.toMatchObject({
+        limit: PAGINATION_PAGE_LIMIT,
+        page: 1,
+      })
+      await expect(
+        validationPipe.transform({ page: '3', limit: String(MAX_INTEGRATION_LOG_PAGE_LIMIT) }, metadata),
+      ).resolves.toMatchObject({ page: 3, limit: MAX_INTEGRATION_LOG_PAGE_LIMIT })
+      await expect(
+        validationPipe.transform({ limit: String(MAX_INTEGRATION_LOG_PAGE_LIMIT + 1) }, metadata),
+      ).rejects.toBeInstanceOf(BadRequestException)
     })
   })
 })

@@ -74,6 +74,7 @@ import { IntegrationTestResponse } from '@nominal-systems/dmi-engine-common'
 import { ExternalRequestsQueryDto } from './dtos/external-requests-query.dto'
 import { ExternalRequestsStatsDto } from './dtos/external-requests-stats.dto'
 import { EventsQueryDto } from './dtos/events-query.dto'
+import { IntegrationLogQueryDto } from './dtos/integration-log-query.dto'
 import { EventsStatsDto } from './dtos/events-stats.dto'
 import { UpdateRefMappingDto } from '../refs/dtos/update-ref-mapping.dto'
 import { AdminPracticesQueryDto } from './dtos/practices-query.dto'
@@ -343,7 +344,7 @@ export class AdminController {
   @Get('integrations/:id/log')
   async getIntegrationLog (
     @Param('id') integrationId: string,
-    @Query() params: PaginationDto,
+    @Query() params: IntegrationLogQueryDto,
   ): Promise<PaginationResult<IntegrationLogEntry>> {
     // exists, not findOne: loading the integration would decrypt its options (@AfterLoad), which the log does not
     // need, and which would fail the read for an integration whose options cannot be decrypted
