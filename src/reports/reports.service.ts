@@ -663,10 +663,8 @@ export class ReportsService {
     integration: Integration,
     type: ReportEventType
   ): AddEventDto {
-    // Mutates the given report: PDFs are served by GET /reports/:id/presentedForm, never in updates
-    if (type === EventType.REPORT_UPDATED) {
-      delete report.presentedFrom
-    }
+    // Mutates the given report: PDFs are served by GET /reports/:id/presentedForm, never in events
+    delete report.presentedFrom
     return {
       namespace: EventNamespace.REPORTS,
       type,
@@ -837,6 +835,48 @@ export class ReportsService {
       organization.id
     )
 
+    return this.pickPresentedFormAttachment(report, reportId, attachmentId)
+  }
+
+  async getPresentedFormForAdmin (
+    reportId: string
+  ): Promise<AttachmentEntity[]> {
+    // No data: listing every attachment must not load the PDF bodies
+    const report = await this.reportsRepository.createQueryBuilder('report')
+      .leftJoin('report.presentedFrom', 'presentedFrom')
+      .addSelect(['presentedFrom.id', 'presentedFrom.contentType', 'presentedFrom.uri'])
+      .where('report.id = :reportId', { reportId })
+      .getOne()
+
+    if (report == null) {
+      throw new NotFoundException(`Report '${reportId}' not found`)
+    }
+
+    // A left join yields [] when the report has no attachments
+    if (report.presentedFrom == null || report.presentedFrom.length === 0) {
+      throw new NotFoundException(`Presented form for report '${reportId}' not found`)
+    }
+
+    return report.presentedFrom
+  }
+
+  async getPresentedFormAttachmentForAdmin (
+    reportId: string,
+    attachmentId: string
+  ): Promise<AttachmentEntity> {
+    const report = await this.reportsRepository.createQueryBuilder('report')
+      .leftJoinAndSelect('report.presentedFrom', 'presentedFrom', 'presentedFrom.id = :attachmentId', { attachmentId })
+      .where('report.id = :reportId', { reportId })
+      .getOne()
+
+    return this.pickPresentedFormAttachment(report, reportId, attachmentId)
+  }
+
+  private pickPresentedFormAttachment (
+    report: Report | null,
+    reportId: string,
+    attachmentId: string
+  ): AttachmentEntity {
     if (report == null) {
       throw new NotFoundException(`Report '${reportId}' not found`)
     }
@@ -845,7 +885,8 @@ export class ReportsService {
       throw new NotFoundException(`Presented form for report '${reportId}' not found`)
     }
 
-    const attachment = report.presentedFrom.find(att => att.id === attachmentId)
+    // MySQL matches UUIDs case-insensitively; ParseUUIDPipe accepts uppercase ids
+    const attachment = report.presentedFrom.find(att => att.id.toLowerCase() === attachmentId.toLowerCase())
     if (attachment == null) {
       throw new NotFoundException(`Attachment '${attachmentId}' not found in presented form of report '${reportId}'`)
     }
