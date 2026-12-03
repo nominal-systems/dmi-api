@@ -1058,6 +1058,22 @@ describe('OrdersService', () => {
         expect(ordersRepositoryMock.save).not.toHaveBeenCalled()
       })
 
+      // The code alone is not the provider's refusal: only a ProviderError says it was the provider that answered
+      it('throws a 501 that carries the code but is not a ProviderError as it came', async () => {
+        const engineError = {
+          name: 'HttpException',
+          status: 501,
+          message: 'Not Implemented',
+          response: { code: 501, message: 'Not Implemented' },
+        }
+        customPromise.toPromise.mockRejectedValueOnce(engineError)
+
+        const error = await failure(ordersService.cancelOrder(ORGANIZATION, 'order-1'))
+
+        expect(error).toBe(engineError)
+        expect(ordersRepositoryMock.save).not.toHaveBeenCalled()
+      })
+
       it("refuses another organization's order with 403, before anything is sent to the provider", async () => {
         const error = await failure(ordersService.cancelOrder({ id: 'org-2' } as any, 'order-1'))
 
@@ -1115,6 +1131,18 @@ describe('OrdersService', () => {
 
         expect(order.tests).toEqual([{ code: 'T1' }, { code: 'T2' }])
         expect(ordersRepositoryMock.save).not.toHaveBeenCalled()
+      })
+
+      it("logs the provider's own words with the order", async () => {
+        customPromise.toPromise.mockRejectedValueOnce(
+          notImplemented('Antech V6 API does not support cancelling individual tests.'),
+        )
+
+        await failure(cancel())
+
+        expect(warnSpy).toHaveBeenCalledWith(
+          `The provider 'antech-v6' cannot cancel a test on order order-1 (accession req-1): "Antech V6 API does not support cancelling individual tests."`,
+        )
       })
 
       it('throws any other provider error as it came', async () => {

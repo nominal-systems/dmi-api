@@ -18,12 +18,17 @@ describe('Cancelling with a provider that cannot cancel (HTTP answer)', () => {
   const overTheWire = (error: unknown): any => JSON.parse(JSON.stringify(error))
   const providerError = (code: number, message: string, error: string[]): any =>
     overTheWire(new ProviderError({ provider: 'antech-v6', code, message, error }))
+  // The lines the interceptor and the filter log for the request. Each carries the sentence: with an `error` key in the
+  // exception's body, RpcExceptionInterceptor would log that key ("Conflict") in its place.
+  const linesWithout = (sentence: string): unknown[] =>
+    errorSpy.mock.calls.map(([line]) => line).filter((line) => !String(line).includes(sentence))
 
   const ordersServiceMock = {
     cancelOrder: jest.fn(),
     cancelOrderTests: jest.fn(),
   }
   let app: INestApplication
+  let errorSpy: jest.SpyInstance
 
   beforeAll(async () => {
     const moduleFixture = await Test.createTestingModule({
@@ -50,7 +55,7 @@ describe('Cancelling with a provider that cannot cancel (HTTP answer)', () => {
 
   beforeEach(() => {
     jest.resetAllMocks()
-    jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined)
+    errorSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined)
   })
 
   afterEach(() => {
@@ -83,6 +88,12 @@ describe('Cancelling with a provider that cannot cancel (HTTP answer)', () => {
       path: '/orders/order-1',
       timestamp: expect.any(String),
     })
+    expect(errorSpy).toHaveBeenCalled()
+    expect(
+      linesWithout(
+        'The provider antech-v6 does not support cancelling orders. The order was not cancelled.',
+      ),
+    ).toEqual([])
   })
 
   it('DELETE /orders/:id/tests/:testCode answers 409 with the same token', async () => {
@@ -107,6 +118,12 @@ describe('Cancelling with a provider that cannot cancel (HTTP answer)', () => {
       path: '/orders/order-1/tests/T2',
       timestamp: expect.any(String),
     })
+    expect(errorSpy).toHaveBeenCalled()
+    expect(
+      linesWithout(
+        'The provider antech-v6 does not support cancelling individual tests. The test was not cancelled.',
+      ),
+    ).toEqual([])
   })
 
   it("any other provider error on a cancel is answered as before: 400 with the provider's message", async () => {
