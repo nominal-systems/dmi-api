@@ -65,6 +65,22 @@ describe('InternalEventLoggingService', () => {
       expect(payload.results[0].pdfReport[0].data).not.toHaveProperty('redacted')
     })
 
+    it('should snapshot the payload before yielding to the save promise', async () => {
+      const payload = buildPayload()
+
+      const pending = service.logEvent('pattern', payload)
+      payload.results[0].pdfReport[0].data = 'mutated-by-handler'
+      payload.results[0].id = 'mutated-result-id'
+      await pending
+
+      expect(storedPayload().results[0].id).toBe('result-1')
+      expect(storedPayload().results[0].pdfReport[0].data).toEqual({
+        redacted: true,
+        byteLength: Buffer.byteLength(pdfData, 'utf8'),
+        sha256: digest(pdfData),
+      })
+    })
+
     it('should redact an order manifest body', async () => {
       const payload = { orders: [{ id: 'order-1', manifest: { contentType: 'application/pdf', data: pdfData } }] }
 

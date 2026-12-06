@@ -702,7 +702,7 @@ describe('AdminController', () => {
         beforeAll(async () => {
           const moduleRef = await Test.createTestingModule({
             controllers: [AdminController],
-            providers: providers({}),
+            providers: providers({ JWT_SECRET_KEY: 'test-secret' }),
           })
             .overrideGuard(AdminGuard)
             .useValue({ canActivate: () => true })
