@@ -67,10 +67,9 @@ the fields set today:
 | `accessionId` | `report.order?.requisitionId` |
 | `data` | `{ practice: integration.practice, orderId: report.orderId, reportId: report.id, report }` |
 
-For `report:updated` it deletes `report.presentedFrom`, as `handleExternalResults` does today.
-`report:created` keeps it, so a report with a PDF carries it inline, as in production. The
-republish only builds `report:updated`, so it never carries a PDF; Wisdom PDFs stay available from
-`GET /reports/:id/presentedForm`.
+It deletes `report.presentedFrom` for both `report:created` and `report:updated`, so report events
+never carry inline PDFs; PDFs stay available from `GET /reports/:id/presentedForm` (and for admins
+from `GET /admin/reports/:id/presentedForm`).
 
 ### Republishing
 
@@ -200,7 +199,7 @@ A separate PR (branch `dmi-api/issues/294`), after the dmi-api one.
 **dmi-api, test-first:**
 
 - `reports.service.spec.ts`:
-  - `buildReportEvent`: `updated` without `presentedFrom`, `created` with it.
+  - `buildReportEvent`: strips `presentedFrom` on both `report:created` and `report:updated`.
   - The existing `handleExternalResults` tests, unchanged, as the safety net for the extraction.
   - `republishReportEvent`: always `updated`, also from a `created` source event, without the PDF;
     404 for a missing report, integration or source event; 400 for a non-report source event or
