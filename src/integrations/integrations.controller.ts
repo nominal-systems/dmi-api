@@ -6,6 +6,7 @@ import { Organization as OrganizationEntity } from '../organizations/entities/or
 import { CreateIntegrationDto } from './dtos/create-integration.dto'
 import { Integration } from './entities/integration.entity'
 import { IntegrationActionAnswer, IntegrationsService } from './integrations.service'
+import { organizationActor } from './constants/integration-log.constants'
 
 @Controller('integrations')
 @UseGuards(ApiGuard)
@@ -59,7 +60,8 @@ export class IntegrationsController {
     return await this.integrationsService.update(
       organization,
       integrationId,
-      updateIntegration
+      updateIntegration,
+      organizationActor(organization)
     )
   }
 

@@ -1,6 +1,8 @@
 import { BadRequestException } from '@nestjs/common'
 import {
+  DEFAULT_ACTIVITY_LOG_RANGE_MS,
   DEFAULT_EVENTS_RANGE_MS,
+  MAX_ACTIVITY_LOG_RANGE_DAYS,
   MAX_EVENTS_RANGE_DAYS,
   MAX_EVENTS_RANGE_MS,
   MAX_EVENTS_STATS_RANGE_DAYS,
@@ -99,5 +101,35 @@ describe('resolveBoundedDateRange', () => {
     expect(() => resolveBoundedDateRange(startDate, oversizedEnd, now, MAX_EVENTS_STATS_RANGE_DAYS)).toThrow(
       new BadRequestException(`Date range cannot exceed ${MAX_EVENTS_STATS_RANGE_DAYS} days`),
     )
+  })
+
+  it('supports a custom default range when both dates are omitted', () => {
+    expect(
+      resolveBoundedDateRange(undefined, undefined, now, MAX_EVENTS_RANGE_DAYS, DEFAULT_ACTIVITY_LOG_RANGE_MS),
+    ).toEqual({
+      start: new Date(now.getTime() - DEFAULT_ACTIVITY_LOG_RANGE_MS),
+      end: now,
+    })
+  })
+
+  it('defaults the activity log to a literal 7-day range', () => {
+    const sevenDaysMs = 7 * 24 * 60 * 60 * 1000
+
+    expect(DEFAULT_ACTIVITY_LOG_RANGE_MS).toBe(sevenDaysMs)
+    expect(
+      resolveBoundedDateRange(undefined, undefined, now, MAX_ACTIVITY_LOG_RANGE_DAYS, DEFAULT_ACTIVITY_LOG_RANGE_MS),
+    ).toEqual({ start: new Date(now.getTime() - sevenDaysMs), end: now })
+  })
+
+  it('supports a custom default range when only endDate is given', () => {
+    const endDate = '2026-09-15T08:00:00.000Z'
+    const expectedEnd = new Date(endDate)
+
+    expect(
+      resolveBoundedDateRange(undefined, endDate, now, MAX_EVENTS_RANGE_DAYS, DEFAULT_ACTIVITY_LOG_RANGE_MS),
+    ).toEqual({
+      start: new Date(expectedEnd.getTime() - DEFAULT_ACTIVITY_LOG_RANGE_MS),
+      end: expectedEnd,
+    })
   })
 })

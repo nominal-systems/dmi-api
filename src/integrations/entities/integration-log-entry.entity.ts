@@ -3,11 +3,12 @@ import { IntegrationActorType, IntegrationLogAction } from '../constants/integra
 import { Integration } from './integration.entity'
 
 /**
- * One start, stop, restart or delete of an integration, by whom, and whether it failed (#306). Kept for as long as
- * the integration row is: integrations are soft-deleted, so a deleted one keeps its log.
+ * One create, update, start, stop, restart or delete of an integration, by whom, and whether it failed (#306, #435).
+ * Kept for as long as the integration row is: integrations are soft-deleted, so a deleted one keeps its log.
  */
 @Entity()
 @Index(['integrationId', 'createdAt'])
+@Index(['createdAt', 'id'])
 export class IntegrationLogEntry {
   @PrimaryGeneratedColumn()
   id: number

@@ -87,6 +87,11 @@ export class FrontendController {
     await this.sendFile(res, 'transaction-logs.html')
   }
 
+  @Get('activity-log')
+  async activityLog (@Res() res: FastifyReply): Promise<void> {
+    await this.sendFile(res, 'activity-log.html')
+  }
+
   private async sendFile (res: FastifyReply, filename: string): Promise<void> {
     if ((res.request as any)?.__frontendAuthRedirected || res.sent) return
 

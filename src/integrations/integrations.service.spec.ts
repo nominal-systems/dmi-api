@@ -1,4 +1,5 @@
 import {
+  ActivityLogFilters,
   IntegrationsService,
   LOG_ACTOR_MAX_LENGTH,
   LOG_ERROR_MAX_LENGTH,
@@ -13,6 +14,7 @@ import { ProviderConfiguration } from '../providers/entities/provider-configurat
 import { Provider } from '../providers/entities/provider.entity'
 import { IntegrationStatus } from './constants/integration-status.enum'
 import { BadGatewayException, BadRequestException, ConflictException, NotFoundException } from '@nestjs/common'
+import { of, throwError } from 'rxjs'
 import { Practice } from '../practices/entities/practice.entity'
 import { IntegrationLogEntry } from './entities/integration-log-entry.entity'
 import {
@@ -22,6 +24,7 @@ import {
   adminActor,
   organizationActor,
 } from './constants/integration-log.constants'
+import { ActivityLogResult } from './interfaces/activity-log-entry.interface'
 
 const organization = { id: 'org-1', name: 'Org One' } as Organization
 const admin = adminActor('jane.doe')
@@ -81,6 +84,7 @@ describe('IntegrationsService', () => {
   const integrationLogRepositoryMock = {
     insert: jest.fn(),
     findAndCount: jest.fn(),
+    createQueryBuilder: jest.fn(),
   }
 
   beforeEach(async () => {
@@ -215,6 +219,73 @@ describe('IntegrationsService', () => {
         }),
       ).rejects.toThrow(BadRequestException)
     })
+
+    it('records a create by the organization, without its options (#435)', async () => {
+      integrationLogRepositoryMock.insert.mockClear()
+      integrationRepositoryMock.save.mockImplementationOnce((obj) => ({ ...obj, id: 'integration-id' }))
+
+      const integration = await integrationsService.create(organization, {
+        practiceId: 'practiceId',
+        providerConfigurationId: 'providerConfigurationId',
+        integrationOptions: { username: 'clinic', password: 'secret' },
+      })
+
+      expect(integration.status).toBe(IntegrationStatus.NEW)
+      expect(integrationLogRepositoryMock.insert).toHaveBeenCalledWith({
+        integrationId: 'integration-id',
+        action: IntegrationLogAction.CREATE,
+        actorType: IntegrationActorType.ORGANIZATION,
+        actor: 'Org One',
+        error: null,
+      })
+      expect(JSON.stringify(integrationLogRepositoryMock.insert.mock.calls)).not.toContain('secret')
+    })
+
+    it('does not fail the create when its entry cannot be written', async () => {
+      integrationRepositoryMock.save.mockImplementationOnce((obj) => ({ ...obj, id: 'integration-id' }))
+      integrationLogRepositoryMock.insert.mockRejectedValueOnce(new Error('table missing'))
+
+      const integration = await integrationsService.create(organization, {
+        practiceId: 'practiceId',
+        providerConfigurationId: 'providerConfigurationId',
+        integrationOptions: {},
+      })
+
+      expect(integration.status).toBe(IntegrationStatus.NEW)
+      expect(integrationRepositoryMock.save).toHaveBeenCalled()
+    })
+
+    it('records nothing when the validation or the save fails', async () => {
+      integrationLogRepositoryMock.insert.mockClear()
+      integrationRepositoryMock.save.mockClear()
+      ;(providersRepositoryMock.findOne as jest.Mock).mockResolvedValueOnce({
+        id: 'providerId',
+        options: [
+          { name: 'apiKey', type: 'string', required: true, providerOptionType: 'integration' },
+        ],
+      })
+
+      await expect(
+        integrationsService.create(organization, {
+          practiceId: 'practiceId',
+          providerConfigurationId: 'providerConfigurationId',
+          integrationOptions: {},
+        }),
+      ).rejects.toThrow(BadRequestException)
+      expect(integrationRepositoryMock.save).not.toHaveBeenCalled()
+      expect(integrationLogRepositoryMock.insert).not.toHaveBeenCalled()
+
+      integrationRepositoryMock.save.mockRejectedValueOnce(new Error('duplicate entry'))
+
+      await expect(
+        integrationsService.create(organization, {
+          practiceId: 'practiceId',
+          providerConfigurationId: 'providerConfigurationId',
+          integrationOptions: {},
+        }),
+      ).rejects.toThrow('duplicate entry')
+      expect(integrationLogRepositoryMock.insert).not.toHaveBeenCalled()
+    })
   })
 
   describe('update()', () => {
@@ -239,9 +310,12 @@ describe('IntegrationsService', () => {
       integrationRepositoryMock.findOne.mockResolvedValue(undefined)
 
       await expect(
-        integrationsService.update(organization, baseIntegration.id, {
-          integrationOptions: { username: 'user', password: 'pass' },
-        }),
+        integrationsService.update(
+          organization,
+          baseIntegration.id,
+          { integrationOptions: { username: 'user', password: 'pass' } },
+          organizationActor(organization),
+        ),
       ).rejects.toThrow(NotFoundException)
       expect(integrationRepositoryMock.update).not.toHaveBeenCalled()
     })
@@ -252,9 +326,12 @@ describe('IntegrationsService', () => {
         status: IntegrationStatus.NEW,
       })
 
-      await integrationsService.update(organization, baseIntegration.id, {
-        integrationOptions: { username: 'user', password: 'pass' },
-      })
+      await integrationsService.update(
+        organization,
+        baseIntegration.id,
+        { integrationOptions: { username: 'user', password: 'pass' } },
+        organizationActor(organization),
+      )
 
       expect(clientProxyMock.emit).not.toHaveBeenCalled()
     })
@@ -265,9 +342,12 @@ describe('IntegrationsService', () => {
         status: IntegrationStatus.STOPPED,
       })
 
-      await integrationsService.update(organization, baseIntegration.id, {
-        integrationOptions: { username: 'user', password: 'pass' },
-      })
+      await integrationsService.update(
+        organization,
+        baseIntegration.id,
+        { integrationOptions: { username: 'user', password: 'pass' } },
+        organizationActor(organization),
+      )
 
       expect(clientProxyMock.emit).not.toHaveBeenCalled()
     })
@@ -278,11 +358,185 @@ describe('IntegrationsService', () => {
         status: IntegrationStatus.RUNNING,
       })
 
-      await integrationsService.update(organization, baseIntegration.id, {
-        integrationOptions: { username: 'user', password: 'pass' },
-      })
+      await integrationsService.update(
+        organization,
+        baseIntegration.id,
+        { integrationOptions: { username: 'user', password: 'pass' } },
+        organizationActor(organization),
+      )
 
       expect(clientProxyMock.emit).toHaveBeenCalledTimes(1)
+    })
+
+    describe('logging the update (#435)', () => {
+      beforeEach(() => {
+        integrationLogRepositoryMock.insert.mockClear()
+      })
+
+      it.each([
+        ['the organization', organizationActor(organization), IntegrationActorType.ORGANIZATION, 'Org One'],
+        ['the admin', admin, IntegrationActorType.ADMIN, 'jane.doe'],
+      ])('records an update by %s', async (_label, actor, actorType, name) => {
+        integrationRepositoryMock.findOne.mockResolvedValue({
+          ...baseIntegration,
+          status: IntegrationStatus.STOPPED,
+        })
+
+        await integrationsService.update(
+          organization,
+          baseIntegration.id,
+          { integrationOptions: { username: 'user' } },
+          actor,
+        )
+
+        expect(integrationLogRepositoryMock.insert).toHaveBeenCalledWith({
+          integrationId: 'integration-id',
+          action: IntegrationLogAction.UPDATE,
+          actorType,
+          actor: name,
+          error: null,
+        })
+      })
+
+      it('records the error of a failed jobs update and rethrows it', async () => {
+        integrationRepositoryMock.findOne.mockResolvedValue({
+          ...baseIntegration,
+          status: IntegrationStatus.RUNNING,
+        })
+        clientProxyMock.emit.mockImplementationOnce(() => {
+          throw new Error('engine unreachable')
+        })
+
+        await expect(
+          integrationsService.update(
+            organization,
+            baseIntegration.id,
+            { integrationOptions: { username: 'user' } },
+            admin,
+          ),
+        ).rejects.toThrow('engine unreachable')
+
+        expect(integrationLogRepositoryMock.insert).toHaveBeenCalledWith({
+          integrationId: 'integration-id',
+          action: IntegrationLogAction.UPDATE,
+          actorType: IntegrationActorType.ADMIN,
+          actor: 'jane.doe',
+          error: 'engine unreachable',
+        })
+      })
+
+      it('records the error of a failed async broker emit on jobs update and rethrows it', async () => {
+        integrationRepositoryMock.findOne.mockResolvedValue({
+          ...baseIntegration,
+          status: IntegrationStatus.RUNNING,
+        })
+        clientProxyMock.emit.mockReturnValueOnce(throwError(() => new Error('broker down')))
+
+        await expect(
+          integrationsService.update(
+            organization,
+            baseIntegration.id,
+            { integrationOptions: { username: 'user' } },
+            admin,
+          ),
+        ).rejects.toThrow('broker down')
+
+        expect(integrationLogRepositoryMock.insert).toHaveBeenCalledWith({
+          integrationId: 'integration-id',
+          action: IntegrationLogAction.UPDATE,
+          actorType: IntegrationActorType.ADMIN,
+          actor: 'jane.doe',
+          error: 'broker down',
+        })
+      })
+
+      it('records a successful jobs update of a RUNNING integration with no error', async () => {
+        integrationRepositoryMock.findOne.mockResolvedValue({
+          ...baseIntegration,
+          status: IntegrationStatus.RUNNING,
+        })
+        clientProxyMock.emit.mockReturnValueOnce(of(undefined))
+
+        await integrationsService.update(
+          organization,
+          baseIntegration.id,
+          { integrationOptions: { username: 'user' } },
+          admin,
+        )
+
+        expect(clientProxyMock.emit).toHaveBeenCalledTimes(1)
+        expect(integrationLogRepositoryMock.insert).toHaveBeenCalledWith({
+          integrationId: 'integration-id',
+          action: IntegrationLogAction.UPDATE,
+          actorType: IntegrationActorType.ADMIN,
+          actor: 'jane.doe',
+          error: null,
+        })
+      })
+
+      it('succeeds when its entry cannot be written', async () => {
+        integrationRepositoryMock.findOne.mockResolvedValue({
+          ...baseIntegration,
+          status: IntegrationStatus.STOPPED,
+        })
+        integrationLogRepositoryMock.insert.mockRejectedValueOnce(new Error('table missing'))
+
+        await expect(
+          integrationsService.update(
+            organization,
+            baseIntegration.id,
+            { integrationOptions: { username: 'user' } },
+            admin,
+          ),
+        ).resolves.toEqual(expect.objectContaining({ id: 'integration-id' }))
+        expect(integrationRepositoryMock.update).toHaveBeenCalled()
+      })
+
+      it('records nothing when validation fails', async () => {
+        integrationRepositoryMock.findOne.mockResolvedValue({
+          ...baseIntegration,
+          status: IntegrationStatus.STOPPED,
+        })
+        ;(providersRepositoryMock.findOne as jest.Mock).mockResolvedValueOnce({
+          id: 'providerId',
+          options: [
+            {
+              name: 'apiKey',
+              type: 'string',
+              required: true,
+              providerOptionType: 'integration',
+            },
+          ],
+        })
+
+        await expect(
+          integrationsService.update(
+            organization,
+            baseIntegration.id,
+            { integrationOptions: {} },
+            admin,
+          ),
+        ).rejects.toThrow(BadRequestException)
+
+        expect(integrationRepositoryMock.update).not.toHaveBeenCalled()
+        expect(integrationLogRepositoryMock.insert).not.toHaveBeenCalled()
+      })
+
+      it('never writes the integration options to the log', async () => {
+        integrationRepositoryMock.findOne.mockResolvedValue({
+          ...baseIntegration,
+          status: IntegrationStatus.STOPPED,
+        })
+
+        await integrationsService.update(
+          organization,
+          baseIntegration.id,
+          { integrationOptions: { username: 'user', password: 'secret' } },
+          admin,
+        )
+
+        expect(JSON.stringify(integrationLogRepositoryMock.insert.mock.calls)).not.toContain('secret')
+      })
     })
   })
 
@@ -862,6 +1116,244 @@ describe('IntegrationsService', () => {
         take: 2,
       })
       expect(page).toEqual({ total: 7, page: 2, limit: 2, data: [{ id: 3 }, { id: 2 }] })
+    })
+  })
+
+  describe('findActivityLog() (#435)', () => {
+    const rawRow = (overrides: any = {}): any => ({
+      id: '3',
+      createdAt: '2026-12-01T10:00:00.000Z',
+      integrationId: 'integration-id',
+      action: IntegrationLogAction.CREATE,
+      actorType: IntegrationActorType.ORGANIZATION,
+      actor: 'Org One',
+      error: null,
+      integrationDeletedAt: null,
+      practiceId: 'practice-id',
+      practiceName: 'Practice One',
+      organizationId: 'org-1',
+      organizationName: 'Org One',
+      providerId: 'idexx',
+      ...overrides,
+    })
+    const filtersOf = (overrides: Partial<ActivityLogFilters> = {}): ActivityLogFilters => ({
+      startDate: new Date('2026-11-01T00:00:00.000Z'),
+      endDate: new Date('2026-12-01T00:00:00.000Z'),
+      page: 1,
+      limit: 10,
+      ...overrides,
+    })
+    let queryBuilder: any
+
+    beforeEach(() => {
+      queryBuilder = {
+        withDeleted: jest.fn(() => queryBuilder),
+        leftJoin: jest.fn(() => queryBuilder),
+        where: jest.fn(() => queryBuilder),
+        andWhere: jest.fn(() => queryBuilder),
+        getCount: jest.fn().mockResolvedValue(1),
+        select: jest.fn(() => queryBuilder),
+        addSelect: jest.fn(() => queryBuilder),
+        orderBy: jest.fn(() => queryBuilder),
+        addOrderBy: jest.fn(() => queryBuilder),
+        offset: jest.fn(() => queryBuilder),
+        limit: jest.fn(() => queryBuilder),
+        getRawMany: jest.fn().mockResolvedValue([rawRow()]),
+      }
+      integrationLogRepositoryMock.createQueryBuilder.mockReset()
+      integrationLogRepositoryMock.createQueryBuilder.mockImplementation(() => queryBuilder)
+    })
+
+    it('reads across integrations, deleted or not, within the dates, newest first', async () => {
+      const filters = filtersOf()
+
+      await integrationsService.findActivityLog(filters)
+
+      expect(integrationLogRepositoryMock.createQueryBuilder).toHaveBeenCalledWith('entry')
+      expect(queryBuilder.withDeleted).toHaveBeenCalledTimes(1)
+      expect(queryBuilder.leftJoin.mock.calls).toEqual([
+        ['entry.integration', 'integration'],
+        ['integration.practice', 'practice'],
+        ['practice.organization', 'organization'],
+        ['integration.providerConfiguration', 'providerConfiguration'],
+      ])
+      expect(queryBuilder.where).toHaveBeenCalledWith(
+        'entry.createdAt >= :startDate AND entry.createdAt <= :endDate',
+        { startDate: filters.startDate, endDate: filters.endDate },
+      )
+      expect(queryBuilder.andWhere).not.toHaveBeenCalled()
+      expect(queryBuilder.orderBy).toHaveBeenCalledWith('entry.createdAt', 'DESC')
+      expect(queryBuilder.addOrderBy).toHaveBeenCalledWith('entry.id', 'DESC')
+      expect(queryBuilder.offset).toHaveBeenCalledWith(0)
+      expect(queryBuilder.limit).toHaveBeenCalledWith(10)
+      expect(queryBuilder.getRawMany).toHaveBeenCalledTimes(1)
+    })
+
+    it('selects only the columns the page reads, never the ones that decrypt', async () => {
+      await integrationsService.findActivityLog(filtersOf())
+
+      expect(queryBuilder.select.mock.calls).toEqual([['entry.id', 'id']])
+      expect(queryBuilder.addSelect.mock.calls).toEqual([
+        ['entry.createdAt', 'createdAt'],
+        ['entry.integrationId', 'integrationId'],
+        ['entry.action', 'action'],
+        ['entry.actorType', 'actorType'],
+        ['entry.actor', 'actor'],
+        ['entry.error', 'error'],
+        ['integration.deletedAt', 'integrationDeletedAt'],
+        ['practice.id', 'practiceId'],
+        ['practice.name', 'practiceName'],
+        ['organization.id', 'organizationId'],
+        ['organization.name', 'organizationName'],
+        ['providerConfiguration.providerId', 'providerId'],
+      ])
+      const selects = JSON.stringify([
+        ...queryBuilder.select.mock.calls,
+        ...queryBuilder.addSelect.mock.calls,
+      ])
+      expect(selects).not.toContain('integration.integrationOptions')
+      expect(selects).not.toContain('providerConfiguration.configurationOptions')
+    })
+
+    it('maps a live and a deleted integration to their context, without their options', async () => {
+      queryBuilder.getCount.mockResolvedValue(2)
+      queryBuilder.getRawMany.mockResolvedValue([
+        rawRow(),
+        rawRow({
+          id: '1',
+          createdAt: new Date('2026-11-30T10:00:00.000Z'),
+          integrationDeletedAt: new Date('2026-11-30T11:00:00.000Z'),
+          practiceId: null,
+          practiceName: null,
+          organizationId: null,
+          organizationName: null,
+          providerId: null,
+          actorType: IntegrationActorType.ADMIN,
+          actor: 'jane.doe',
+          action: IntegrationLogAction.DELETE,
+          error: 'engine unreachable',
+        }),
+      ])
+
+      const page = await integrationsService.findActivityLog(filtersOf())
+
+      expect(page.total).toBe(2)
+      expect(page.data[0]).toEqual({
+        id: 3,
+        createdAt: new Date('2026-12-01T10:00:00.000Z'),
+        resourceType: 'integration',
+        resourceId: 'integration-id',
+        action: IntegrationLogAction.CREATE,
+        actorType: IntegrationActorType.ORGANIZATION,
+        actor: 'Org One',
+        error: null,
+        context: {
+          organization: { id: 'org-1', name: 'Org One' },
+          practice: { id: 'practice-id', name: 'Practice One' },
+          providerId: 'idexx',
+          deleted: false,
+        },
+      })
+      expect(page.data[1]).toEqual({
+        id: 1,
+        createdAt: new Date('2026-11-30T10:00:00.000Z'),
+        resourceType: 'integration',
+        resourceId: 'integration-id',
+        action: IntegrationLogAction.DELETE,
+        actorType: IntegrationActorType.ADMIN,
+        actor: 'jane.doe',
+        error: 'engine unreachable',
+        context: { organization: null, practice: null, providerId: null, deleted: true },
+      })
+    })
+
+    it('applies the practices, organizations, providers, actions, actorTypes, actor and integrationId filters', async () => {
+      await integrationsService.findActivityLog(
+        filtersOf({
+          practices: ['p1', 'p2'],
+          organizations: ['o1'],
+          providers: ['idexx'],
+          actions: [IntegrationLogAction.CREATE, IntegrationLogAction.UPDATE],
+          actorTypes: [IntegrationActorType.ADMIN, IntegrationActorType.ORGANIZATION],
+          actor: 'jane',
+          integrationId: '0b3f8a3e-3c31-4d1a-9a2b-9a7c2b3c4d5e',
+        }),
+      )
+
+      expect(queryBuilder.andWhere.mock.calls).toEqual([
+        ['practice.id IN (:...practices)', { practices: ['p1', 'p2'] }],
+        ['organization.id IN (:...organizations)', { organizations: ['o1'] }],
+        ['providerConfiguration.providerId IN (:...providers)', { providers: ['idexx'] }],
+        ['entry.action IN (:...actions)', { actions: [IntegrationLogAction.CREATE, IntegrationLogAction.UPDATE] }],
+        [
+          'entry.actorType IN (:...actorTypes)',
+          { actorTypes: [IntegrationActorType.ADMIN, IntegrationActorType.ORGANIZATION] },
+        ],
+        ["entry.actor LIKE :actor ESCAPE '!'", { actor: '%jane%' }],
+        ['entry.integrationId = :integrationId', { integrationId: '0b3f8a3e-3c31-4d1a-9a2b-9a7c2b3c4d5e' }],
+      ])
+    })
+
+    it('skips empty filters, so no IN () is built', async () => {
+      await integrationsService.findActivityLog(
+        filtersOf({
+          practices: [],
+          organizations: [],
+          providers: [],
+          actions: [],
+          actorTypes: [],
+        }),
+      )
+
+      expect(queryBuilder.andWhere).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      [ActivityLogResult.OK, 'entry.error IS NULL'],
+      [ActivityLogResult.ERROR, 'entry.error IS NOT NULL'],
+    ])('filters the %s result', async (result, condition) => {
+      await integrationsService.findActivityLog(filtersOf({ result }))
+
+      expect(queryBuilder.andWhere).toHaveBeenCalledWith(condition)
+    })
+
+    it("escapes the actor's own LIKE wildcards", async () => {
+      await integrationsService.findActivityLog(filtersOf({ actor: '50%_off!' }))
+
+      expect(queryBuilder.andWhere).toHaveBeenCalledWith("entry.actor LIKE :actor ESCAPE '!'", {
+        actor: '%50!%!_off!!%',
+      })
+    })
+
+    it('propagates a failure to count the entries', async () => {
+      queryBuilder.getCount.mockRejectedValueOnce(new Error('connection lost'))
+
+      await expect(integrationsService.findActivityLog(filtersOf())).rejects.toThrow('connection lost')
+      expect(queryBuilder.getRawMany).not.toHaveBeenCalled()
+    })
+
+    it('propagates a failure to read the rows', async () => {
+      queryBuilder.getRawMany.mockRejectedValueOnce(new Error('connection lost'))
+
+      await expect(integrationsService.findActivityLog(filtersOf())).rejects.toThrow('connection lost')
+    })
+
+    it('does not read the rows when nothing matches', async () => {
+      queryBuilder.getCount.mockResolvedValue(0)
+
+      const page = await integrationsService.findActivityLog(filtersOf())
+
+      expect(page).toEqual({ total: 0, page: 1, limit: 10, data: [] })
+      expect(queryBuilder.getRawMany).not.toHaveBeenCalled()
+    })
+
+    it('does not read the rows when the page is past the total', async () => {
+      queryBuilder.getCount.mockResolvedValue(15)
+
+      const page = await integrationsService.findActivityLog(filtersOf({ page: 3, limit: 10 }))
+
+      expect(page).toEqual({ total: 15, page: 3, limit: 10, data: [] })
+      expect(queryBuilder.getRawMany).not.toHaveBeenCalled()
     })
   })
 

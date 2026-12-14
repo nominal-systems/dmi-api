@@ -5,6 +5,8 @@ import { DeliveryResponse } from './interfaces/republish-report-response.interfa
 
 export const DEFAULT_EVENTS_RANGE_MS = 24 * 60 * 60 * 1000
 export const MAX_EVENTS_RANGE_DAYS = 31
+export const DEFAULT_ACTIVITY_LOG_RANGE_MS = 7 * 24 * 60 * 60 * 1000
+export const MAX_ACTIVITY_LOG_RANGE_DAYS = MAX_EVENTS_RANGE_DAYS
 // +1h tolerance so a 31-calendar-day local range spanning a fall-back DST transition is accepted.
 export const MAX_EVENTS_RANGE_DST_TOLERANCE_MS = 60 * 60 * 1000
 
@@ -20,7 +22,8 @@ export function resolveBoundedDateRange (
   startDate?: string,
   endDate?: string,
   now: Date = new Date(),
-  maxRangeDays: number = MAX_EVENTS_RANGE_DAYS
+  maxRangeDays: number = MAX_EVENTS_RANGE_DAYS,
+  defaultRangeMs: number = DEFAULT_EVENTS_RANGE_MS
 ): { start: Date, end: Date } {
   const parsedStart = startDate !== undefined ? new Date(startDate) : undefined
   if (parsedStart !== undefined && Number.isNaN(parsedStart.getTime())) {
@@ -33,7 +36,7 @@ export function resolveBoundedDateRange (
   }
 
   const end = parsedEnd ?? now
-  const start = parsedStart ?? new Date(end.getTime() - DEFAULT_EVENTS_RANGE_MS)
+  const start = parsedStart ?? new Date(end.getTime() - defaultRangeMs)
 
   if (start.getTime() > end.getTime()) {
     throw new BadRequestException('startDate must be before or equal to endDate')

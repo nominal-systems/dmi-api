@@ -9,6 +9,7 @@ import {
 } from '@nestjs/common'
 import { ConfigService } from '@nestjs/config'
 import { ClientProxy } from '@nestjs/microservices'
+import { lastValueFrom } from 'rxjs'
 import { InjectRepository } from '@nestjs/typeorm'
 import { FindManyOptions, In, Repository } from 'typeorm'
 import { FindOneOfTypeOptions, toFindOneOptions } from '../common/typings/find-one-of-type-options.interface'
@@ -28,10 +29,12 @@ import { PaginationResult } from '../common/classes/pagination-result'
 import { IntegrationLogEntry } from './entities/integration-log-entry.entity'
 import {
   IntegrationActor,
+  IntegrationActorType,
   IntegrationLogAction,
   organizationActor,
   SYSTEM_ACTOR,
 } from './constants/integration-log.constants'
+import { ActivityLogEntry, ActivityLogResult } from './interfaces/activity-log-entry.interface'
 
 const DEFAULT_RESTART_CONCURRENCY = 5
 const DEFAULT_RESTART_ATTEMPTS = 3
@@ -91,6 +94,22 @@ export interface EnsureStatusSummary {
   restarted: number
   failures: EnsureStatusFailure[]
   dryRun: boolean
+}
+
+/** The filters of the global activity log (#435). */
+export interface ActivityLogFilters {
+  startDate: Date
+  endDate: Date
+  page: number
+  limit: number
+  practices?: string[]
+  organizations?: string[]
+  providers?: string[]
+  actions?: IntegrationLogAction[]
+  actorTypes?: IntegrationActorType[]
+  actor?: string
+  integrationId?: string
+  result?: ActivityLogResult
 }
 
 @Injectable()
@@ -172,6 +191,7 @@ export class IntegrationsService {
 
       const integration = await this.integrationsRepository.save(newIntegration)
       this.logger.log(`Created Integration: [${integration.id}]`)
+      await this.record(integration.id, IntegrationLogAction.CREATE, organizationActor(organization), undefined)
 
       return newIntegration
     } catch (error) {
@@ -187,6 +207,7 @@ export class IntegrationsService {
     organization: Organization,
     integrationId: string,
     integrationUpdate: Pick<CreateIntegrationDto, 'integrationOptions'>,
+    actor: IntegrationActor,
   ): Promise<any> {
     const integration = await this.findOne({
       options: {
@@ -214,12 +235,21 @@ export class IntegrationsService {
     await this.integrationsRepository.update({ id: integrationId }, { ...integrationUpdate })
 
     this.logger.log(`Updated Integration: [${integration.id}]`)
+    let updateJobsError: unknown
     if (integration.status === IntegrationStatus.RUNNING) {
-      await this.updateJobs(integrationId, integration.providerConfiguration, newIntegrationOptions)
+      try {
+        await this.updateJobs(integrationId, integration.providerConfiguration, newIntegrationOptions)
+      } catch (error) {
+        updateJobsError = error
+      }
     } else {
       this.logger.log(
         `Skipping jobs update for integration ${integration.id} because status is ${integration.status}`,
       )
+    }
+    await this.record(integration.id, IntegrationLogAction.UPDATE, actor, updateJobsError)
+    if (updateJobsError !== undefined) {
+      throw updateJobsError
     }
 
     return await this.findOne({ id: integrationId })
@@ -566,6 +596,109 @@ export class IntegrationsService {
   }
 
   /**
+   * The global activity log (#435): every integration's entries, newest first, with the integration's practice and
+   * organization, deleted integrations included.
+   */
+  async findActivityLog (filters: ActivityLogFilters): Promise<PaginationResult<ActivityLogEntry>> {
+    const { page, limit } = filters
+    const skip = (page - 1) * limit
+
+    // withDeleted() before the joins, so a deleted integration's entry keeps its context
+    const queryBuilder = this.integrationLogRepository
+      .createQueryBuilder('entry')
+      .withDeleted()
+      .leftJoin('entry.integration', 'integration')
+      .leftJoin('integration.practice', 'practice')
+      .leftJoin('practice.organization', 'organization')
+      .leftJoin('integration.providerConfiguration', 'providerConfiguration')
+      .where('entry.createdAt >= :startDate AND entry.createdAt <= :endDate', {
+        startDate: filters.startDate,
+        endDate: filters.endDate,
+      })
+
+    // Empty filters never reach IN (): MySQL rejects it, and nothing is being filtered out
+    if (filters.practices !== undefined && filters.practices.length > 0) {
+      queryBuilder.andWhere('practice.id IN (:...practices)', { practices: filters.practices })
+    }
+    if (filters.organizations !== undefined && filters.organizations.length > 0) {
+      queryBuilder.andWhere('organization.id IN (:...organizations)', {
+        organizations: filters.organizations,
+      })
+    }
+    if (filters.providers !== undefined && filters.providers.length > 0) {
+      queryBuilder.andWhere('providerConfiguration.providerId IN (:...providers)', {
+        providers: filters.providers,
+      })
+    }
+    if (filters.actions !== undefined && filters.actions.length > 0) {
+      queryBuilder.andWhere('entry.action IN (:...actions)', { actions: filters.actions })
+    }
+    if (filters.actorTypes !== undefined && filters.actorTypes.length > 0) {
+      queryBuilder.andWhere('entry.actorType IN (:...actorTypes)', { actorTypes: filters.actorTypes })
+    }
+    if (filters.actor !== undefined) {
+      queryBuilder.andWhere("entry.actor LIKE :actor ESCAPE '!'", { actor: `%${escapeLike(filters.actor)}%` })
+    }
+    if (filters.integrationId !== undefined) {
+      queryBuilder.andWhere('entry.integrationId = :integrationId', { integrationId: filters.integrationId })
+    }
+    if (filters.result === ActivityLogResult.OK) {
+      queryBuilder.andWhere('entry.error IS NULL')
+    }
+    if (filters.result === ActivityLogResult.ERROR) {
+      queryBuilder.andWhere('entry.error IS NOT NULL')
+    }
+
+    // getCount(), not getManyAndCount(): hydrating the integration would decrypt its options (@AfterLoad)
+    const total = await queryBuilder.getCount()
+    if (total === 0 || skip >= total) {
+      return { total, page, limit, data: [] }
+    }
+
+    const rows = await queryBuilder
+      .select('entry.id', 'id')
+      .addSelect('entry.createdAt', 'createdAt')
+      .addSelect('entry.integrationId', 'integrationId')
+      .addSelect('entry.action', 'action')
+      .addSelect('entry.actorType', 'actorType')
+      .addSelect('entry.actor', 'actor')
+      .addSelect('entry.error', 'error')
+      .addSelect('integration.deletedAt', 'integrationDeletedAt')
+      .addSelect('practice.id', 'practiceId')
+      .addSelect('practice.name', 'practiceName')
+      .addSelect('organization.id', 'organizationId')
+      .addSelect('organization.name', 'organizationName')
+      .addSelect('providerConfiguration.providerId', 'providerId')
+      .orderBy('entry.createdAt', 'DESC')
+      .addOrderBy('entry.id', 'DESC')
+      .offset(skip)
+      .limit(limit)
+      .getRawMany()
+
+    const data: ActivityLogEntry[] = rows.map((row) => ({
+      id: Number(row.id),
+      createdAt: row.createdAt instanceof Date ? row.createdAt : new Date(row.createdAt),
+      resourceType: 'integration',
+      resourceId: row.integrationId,
+      action: row.action,
+      actorType: row.actorType,
+      actor: row.actor,
+      error: row.error ?? null,
+      context: {
+        organization:
+          row.organizationId != null
+            ? { id: row.organizationId, name: row.organizationName }
+            : null,
+        practice:
+          row.practiceId != null ? { id: row.practiceId, name: row.practiceName } : null,
+        providerId: row.providerId ?? null,
+        deleted: row.integrationDeletedAt != null,
+      },
+    }))
+    return { total, page, limit, data }
+  }
+
+  /**
    * Runs one action on the integration and records it in the integration's log, whether it succeeded, failed or
    * threw. A log entry that cannot be written is logged and does not fail the action, which has happened.
    */
@@ -684,7 +817,10 @@ export class IntegrationsService {
         },
       },
     })
-    this.client.emit(messagePattern, message)
+    const emitted$ = this.client.emit(messagePattern, message)
+    if (emitted$ != null) {
+      await lastValueFrom(emitted$, { defaultValue: undefined })
+    }
     this.logger.log(`Updated integration ${integrationId}`)
   }
 
@@ -771,4 +907,9 @@ function describeLoggedError (error: unknown): string {
     return `${error.message}: ${error.reason}`
   }
   return describeError(error)
+}
+
+// A LIKE term with its own wildcards escaped, for the ESCAPE '!' of findActivityLog
+function escapeLike (text: string): string {
+  return text.replace(/[!%_]/g, (char) => `!${char}`)
 }
