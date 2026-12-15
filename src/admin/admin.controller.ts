@@ -55,10 +55,13 @@ import { PaginationResult } from '../common/classes/pagination-result'
 import { PaginationDto } from '../common/dtos/pagination.dto'
 import { PAGINATION_PAGE_LIMIT } from '../common/constants/pagination.constant'
 import {
+  DEFAULT_ACTIVITY_LOG_RANGE_MS,
   getRequestedBy,
   getStatusRanges,
+  MAX_ACTIVITY_LOG_RANGE_DAYS,
   MAX_EVENTS_STATS_RANGE_DAYS,
   resolveBoundedDateRange,
+  resolveOptionalDateRange,
   toDeliveryResponse,
 } from './admin-utils'
 import { IntegrationsSearch } from '../providers/dtos/integrations-search.dto'
@@ -75,6 +78,8 @@ import { ExternalRequestsQueryDto } from './dtos/external-requests-query.dto'
 import { ExternalRequestsStatsDto } from './dtos/external-requests-stats.dto'
 import { EventsQueryDto } from './dtos/events-query.dto'
 import { IntegrationLogQueryDto } from './dtos/integration-log-query.dto'
+import { ActivityLogQueryDto } from './dtos/activity-log-query.dto'
+import { ActivityLogEntry } from '../integrations/interfaces/activity-log-entry.interface'
 import { EventsStatsDto } from './dtos/events-stats.dto'
 import { UpdateRefMappingDto } from '../refs/dtos/update-ref-mapping.dto'
 import { AdminPracticesQueryDto } from './dtos/practices-query.dto'
@@ -84,6 +89,7 @@ import {
 } from '../internal-event-logging/internal-event-logging.service'
 import { AdminGuard } from '../common/guards/admin.guard'
 import { Attachment } from '../common/entities/attachment.entity'
+import { instanceToPlain } from 'class-transformer'
 
 const ALLOWED_EVENTS_STATS_GROUP_BY = new Set([
   'type',
@@ -359,6 +365,36 @@ export class AdminController {
     return await this.integrationsService.findLog(integrationId, params.page, params.limit)
   }
 
+  /** Every integration's log, newest first, across integrations deleted or not, with its context (#435). */
+  @Get('activity-log')
+  async getActivityLog (
+    @Query() query: ActivityLogQueryDto,
+  ): Promise<PaginationResult<ActivityLogEntry>> {
+    const { start, end } = query.integrationId !== undefined
+      ? resolveOptionalDateRange(query.startDate, query.endDate)
+      : resolveBoundedDateRange(
+          query.startDate,
+          query.endDate,
+          new Date(),
+          MAX_ACTIVITY_LOG_RANGE_DAYS,
+          DEFAULT_ACTIVITY_LOG_RANGE_MS,
+        )
+    return await this.integrationsService.findActivityLog({
+      startDate: start,
+      endDate: end,
+      page: query.page,
+      limit: query.limit,
+      practices: query.practices,
+      organizations: query.organizations,
+      providers: query.providers,
+      actions: query.actions,
+      actorTypes: query.actorTypes,
+      actor: query.actor,
+      integrationId: query.integrationId,
+      result: query.result,
+    })
+  }
+
   @Delete('integrations/:id')
   async deleteIntegration (@Param('id') integrationId: string, @User() user: any): Promise<void> {
     const integration = await this.integrationsService.findOne({
@@ -379,6 +415,7 @@ export class AdminController {
   async updateIntegration (
     @Param('id') integrationId: string,
     @Body() updateIntegration: Pick<CreateIntegrationDto, 'integrationOptions'>,
+    @User() user: any,
   ): Promise<Integration> {
     const integration = await this.integrationsService.findOne({
       id: integrationId,
@@ -395,6 +432,7 @@ export class AdminController {
       integration.providerConfiguration.organization,
       integrationId,
       updateIntegration,
+      adminActor(getRequestedBy(user)),
     )
 
     return await this.integrationsService.findById(integrationId)
@@ -850,18 +888,25 @@ export class AdminController {
   @Get('/practices')
   async getPractices (
     @Query() query: AdminPracticesQueryDto,
-  ): Promise<PaginationResult<Practice>> {
+  ): Promise<PaginationResult<Practice | Record<string, unknown>>> {
     const take = query.limit !== undefined ? query.limit : PAGINATION_PAGE_LIMIT
     const skip = query.page !== undefined ? (query.page - 1) * take : 0
 
     const queryBuilder = this.practicesRepository
       .createQueryBuilder('practice')
       .leftJoinAndSelect('practice.organization', 'organization')
-      .leftJoinAndSelect('practice.integrations', 'integrations')
-      .leftJoinAndSelect('integrations.providerConfiguration', 'providerConfiguration')
-      .where('practice.deletedAt IS NULL')
-      .andWhere('integrations.deletedAt IS NULL')
-      .andWhere('integrations.status = :status', { status: IntegrationStatus.RUNNING })
+
+    if (query.includeInactive === true) {
+      // Every practice, stopped or deleted, without the integrations: joining them would decrypt their options
+      queryBuilder.withDeleted()
+    } else {
+      queryBuilder
+        .leftJoinAndSelect('practice.integrations', 'integrations')
+        .leftJoinAndSelect('integrations.providerConfiguration', 'providerConfiguration')
+        .where('practice.deletedAt IS NULL')
+        .andWhere('integrations.deletedAt IS NULL')
+        .andWhere('integrations.status = :status', { status: IntegrationStatus.RUNNING })
+    }
 
     if (query.ids !== undefined) {
       queryBuilder.andWhere('practice.id IN (:...ids)', { ids: query.ids })
@@ -875,11 +920,18 @@ export class AdminController {
 
     const [data, total] = await queryBuilder.getManyAndCount()
 
+    const serialized = query.includeInactive === true
+      ? data.map((practice) => ({
+          ...instanceToPlain(practice),
+          deletedAt: practice.deletedAt ?? null,
+        }))
+      : data
+
     return {
       total,
       page: query.page,
       limit: query.limit,
-      data,
+      data: serialized,
     }
   }
 

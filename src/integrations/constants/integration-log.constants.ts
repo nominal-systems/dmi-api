@@ -1,9 +1,11 @@
-/** What an integration log entry records (#306). A restart is one entry, not a stop and a start. */
+/** What an integration log entry records (#306, #435). A restart is one entry, not a stop and a start. */
 export enum IntegrationLogAction {
   START = 'start',
   STOP = 'stop',
   RESTART = 'restart',
   DELETE = 'delete',
+  CREATE = 'create',
+  UPDATE = 'update',
 }
 
 /** Who asked for it: a person in the Admin UI, an organization with its API key, or dmi-api itself. */
