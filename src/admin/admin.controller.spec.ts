@@ -29,7 +29,14 @@ import {
 } from './admin-utils'
 import { PaginationResult } from '../common/classes/pagination-result'
 import { ProviderExternalRequests } from '../providers/entities/provider-external-requests.entity'
-import { ArgumentMetadata, BadRequestException, NotFoundException, ValidationPipe } from '@nestjs/common'
+import {
+  ArgumentMetadata,
+  BadRequestException,
+  ClassSerializerInterceptor,
+  NotFoundException,
+  ValidationPipe,
+} from '@nestjs/common'
+import { Reflector } from '@nestjs/core'
 import { FastifyAdapter, NestFastifyApplication } from '@nestjs/platform-fastify'
 import { Response } from 'express'
 import { PAGINATION_PAGE_LIMIT } from '../common/constants/pagination.constant'
@@ -48,6 +55,7 @@ import { IntegrationStatus } from '../integrations/constants/integration-status.
 import { IntegrationActorType, IntegrationLogAction } from '../integrations/constants/integration-log.constants'
 import { ActivityLogQueryDto, ActivityLogResult, MAX_ACTIVITY_LOG_PAGE_LIMIT } from './dtos/activity-log-query.dto'
 import { AdminPracticesQueryDto } from './dtos/practices-query.dto'
+import { Organization } from '../organizations/entities/organization.entity'
 
 describe('AdminController', () => {
   let adminController: AdminController
@@ -1438,6 +1446,65 @@ describe('AdminController', () => {
 
       expect(integrationsServiceMock.findActivityLog).not.toHaveBeenCalled()
     })
+
+    it('leaves the range unbounded when integrationId is given without dates', async () => {
+      const integrationId = '0b3f8a3e-3c31-4d1a-9a2b-9a7c2b3c4d5e'
+      const page = { total: 0, page: 1, limit: 10, data: [] }
+      integrationsServiceMock.findActivityLog.mockResolvedValue(page)
+
+      await adminController.getActivityLog({ integrationId, page: 1, limit: 10 })
+
+      expect(integrationsServiceMock.findActivityLog).toHaveBeenCalledWith({
+        startDate: undefined,
+        endDate: undefined,
+        page: 1,
+        limit: 10,
+        practices: undefined,
+        organizations: undefined,
+        providers: undefined,
+        actions: undefined,
+        actorTypes: undefined,
+        actor: undefined,
+        integrationId,
+        result: undefined,
+      })
+    })
+
+    it('accepts a range wider than MAX_ACTIVITY_LOG_RANGE_DAYS when integrationId is given', async () => {
+      const integrationId = '0b3f8a3e-3c31-4d1a-9a2b-9a7c2b3c4d5e'
+      const startDate = '2025-12-01T00:00:00.000Z'
+      const endDate = '2026-12-01T00:00:00.000Z'
+      const page = { total: 0, page: 1, limit: 10, data: [] }
+      integrationsServiceMock.findActivityLog.mockResolvedValue(page)
+
+      await expect(
+        adminController.getActivityLog({ integrationId, startDate, endDate, page: 1, limit: 10 }),
+      ).resolves.toBe(page)
+
+      expect(integrationsServiceMock.findActivityLog).toHaveBeenCalledWith(
+        expect.objectContaining({ startDate: new Date(startDate), endDate: new Date(endDate) }),
+      )
+    })
+
+    it.each([
+      [
+        'startDate after endDate',
+        { startDate: '2026-12-02T00:00:00.000Z', endDate: '2026-12-01T00:00:00.000Z' },
+      ],
+      ['an invalid startDate', { startDate: 'not-a-date' }],
+      ['an invalid endDate', { endDate: 'not-a-date' }],
+    ])('rejects %s even with integrationId', async (_label, dates) => {
+      await expect(
+        adminController.getActivityLog({
+          ...dates,
+          integrationId: '0b3f8a3e-3c31-4d1a-9a2b-9a7c2b3c4d5e',
+          page: 1,
+          limit: 10,
+        }),
+      ).rejects.toBeInstanceOf(BadRequestException)
+
+      expect(integrationsServiceMock.findActivityLog).not.toHaveBeenCalled()
+    })
   })
 
   describe('ActivityLogQueryDto validation', () => {
@@ -1578,6 +1645,23 @@ describe('AdminController', () => {
     }
     let builder: any
 
+    const practiceOf = (deletedAt: Date | null): Practice => {
+      const organization = Object.assign(new Organization(), {
+        id: 'org-1',
+        name: 'Org One',
+        ownerId: 'owner-1',
+        testKey: 'test-key',
+        prodKey: 'prod-key',
+      })
+      return Object.assign(new Practice(), {
+        id: 'practice-1',
+        name: 'Practice One',
+        organizationId: 'org-1',
+        organization,
+        deletedAt,
+      })
+    }
+
     beforeEach(() => {
       builder = queryBuilderMock()
       ;(adminController as any).practicesRepository = { createQueryBuilder: jest.fn(() => builder) }
@@ -1625,6 +1709,23 @@ describe('AdminController', () => {
       expect(builder.skip).toHaveBeenCalledWith(10)
       expect(builder.take).toHaveBeenCalledWith(5)
       expect(builder.getManyAndCount).toHaveBeenCalledTimes(1)
+    })
+
+    it('exposes deletedAt and strips excluded fields with includeInactive', async () => {
+      const deletedAt = new Date('2026-11-30T00:00:00.000Z')
+      builder.getManyAndCount.mockResolvedValue([[practiceOf(deletedAt), practiceOf(null)], 2])
+
+      const result = await adminController.getPractices({ includeInactive: true, page: 1, limit: 10 })
+
+      const [deleted, active] = result.data as any[]
+      expect(deleted.deletedAt).toEqual(deletedAt)
+      expect(active.deletedAt).toBeNull()
+      for (const practice of [deleted, active]) {
+        expect(practice).not.toHaveProperty('organizationId')
+        expect(practice.organization).not.toHaveProperty('ownerId')
+        expect(practice.organization).not.toHaveProperty('testKey')
+        expect(practice.organization).not.toHaveProperty('prodKey')
+      }
     })
   })
 
@@ -1796,6 +1897,50 @@ describe('AdminController', () => {
         expect(integrationsServiceMock.findActivityLog).not.toHaveBeenCalled()
       })
 
+      it('leaves the range unbounded when integrationId is given without dates', async () => {
+        const integrationId = '0b3f8a3e-3c31-4d1a-9a2b-9a7c2b3c4d5e'
+        const response = await app.inject({
+          method: 'GET',
+          url: `/admin/activity-log?integrationId=${integrationId}`,
+        })
+
+        expect(response.statusCode).toBe(200)
+        expect(integrationsServiceMock.findActivityLog).toHaveBeenCalledWith(
+          expect.objectContaining({ startDate: undefined, endDate: undefined, integrationId }),
+        )
+      })
+
+      it('accepts a range wider than 31 days with integrationId over HTTP', async () => {
+        const integrationId = '0b3f8a3e-3c31-4d1a-9a2b-9a7c2b3c4d5e'
+        const response = await app.inject({
+          method: 'GET',
+          url: `/admin/activity-log?integrationId=${integrationId}&startDate=2025-12-01T00:00:00.000Z&endDate=2026-12-01T00:00:00.000Z`,
+        })
+
+        expect(response.statusCode).toBe(200)
+        expect(integrationsServiceMock.findActivityLog).toHaveBeenCalledWith(
+          expect.objectContaining({
+            startDate: new Date('2025-12-01T00:00:00.000Z'),
+            endDate: new Date('2026-12-01T00:00:00.000Z'),
+            integrationId,
+          }),
+        )
+      })
+
+      it.each([
+        ['startDate after endDate', '&startDate=2026-12-02T00:00:00.000Z&endDate=2026-12-01T00:00:00.000Z'],
+        ['an invalid startDate', '&startDate=not-a-date'],
+        ['an invalid endDate', '&endDate=not-a-date'],
+      ])('answers 400 for %s with integrationId', async (_label, dates) => {
+        const response = await app.inject({
+          method: 'GET',
+          url: `/admin/activity-log?integrationId=0b3f8a3e-3c31-4d1a-9a2b-9a7c2b3c4d5e${dates}`,
+        })
+
+        expect(response.statusCode).toBe(400)
+        expect(integrationsServiceMock.findActivityLog).not.toHaveBeenCalled()
+      })
+
       it.each([
         ['an unknown action', '?actions=create,nope'],
         ['a limit above the cap', '?limit=101'],
@@ -1806,6 +1951,118 @@ describe('AdminController', () => {
         expect(response.statusCode).toBe(400)
         expect(integrationsServiceMock.findActivityLog).not.toHaveBeenCalled()
       })
+    })
+  })
+
+  describe('getPractices() over HTTP (#435)', () => {
+    const deletedAt = new Date('2026-11-30T00:00:00.000Z')
+    const practiceOf = (practiceDeletedAt: Date | null): Practice => {
+      const organization = Object.assign(new Organization(), {
+        id: 'org-1',
+        name: 'Org One',
+        ownerId: 'owner-1',
+        testKey: 'test-key',
+        prodKey: 'prod-key',
+      })
+      return Object.assign(new Practice(), {
+        id: 'practice-1',
+        name: 'Practice One',
+        organizationId: 'org-1',
+        organization,
+        deletedAt: practiceDeletedAt,
+      })
+    }
+    const builderMock = (practices: Practice[]): any => {
+      const builder: any = {}
+      const chainable = ['leftJoinAndSelect', 'where', 'andWhere', 'withDeleted', 'orderBy', 'skip', 'take']
+      for (const method of chainable) {
+        builder[method] = jest.fn(() => builder)
+      }
+      builder.getManyAndCount = jest.fn().mockResolvedValue([practices, practices.length])
+      return builder
+    }
+    let app: NestFastifyApplication
+    let controller: AdminController
+    let builder: any
+
+    beforeAll(async () => {
+      const moduleRef = await Test.createTestingModule({
+        controllers: [AdminController],
+        providers: [
+          {
+            provide: ConfigService,
+            useValue: new ConfigService({ admin: { authStrategy: 'jwt' }, JWT_SECRET_KEY: 'test-secret' }),
+          },
+          { provide: OrganizationsService, useValue: {} },
+          { provide: ProviderConfigurationsService, useValue: {} },
+          { provide: EventsService, useValue: { stats: jest.fn() } },
+          { provide: EventSubscriptionService, useValue: {} },
+          { provide: IntegrationsService, useValue: {} },
+          { provide: getRepositoryToken(Integration), useValue: {} },
+          { provide: getRepositoryToken(Ref), useValue: {} },
+          { provide: getRepositoryToken(ProviderRef), useValue: {} },
+          { provide: getRepositoryToken(ProviderConfiguration), useValue: {} },
+          { provide: getRepositoryToken(Practice), useValue: {} },
+          { provide: RefsService, useValue: {} },
+          { provide: ProvidersService, useValue: {} },
+          { provide: ProviderRefService, useValue: {} },
+          { provide: OrdersService, useValue: {} },
+          { provide: InternalEventLoggingService, useValue: {} },
+          { provide: ReportsService, useValue: {} },
+          OidcAuthGuard,
+          AdminJwtAuthGuard,
+          OktaJwtAuthGuard,
+          AdminJwtStrategy,
+        ],
+      })
+        .overrideGuard(AdminGuard)
+        .useValue({ canActivate: () => true })
+        .compile()
+      controller = moduleRef.get(AdminController)
+      const nestApp = moduleRef.createNestApplication<NestFastifyApplication>(new FastifyAdapter())
+      nestApp.useGlobalPipes(
+        new ValidationPipe({ transform: true, transformOptions: { enableImplicitConversion: true } }),
+      )
+      nestApp.useGlobalInterceptors(new ClassSerializerInterceptor(nestApp.get(Reflector)))
+      await nestApp.init()
+      await nestApp.getHttpAdapter().getInstance().ready()
+      app = nestApp
+    })
+
+    afterAll(async () => {
+      await app.close()
+    })
+
+    beforeEach(() => {
+      builder = builderMock([practiceOf(deletedAt), practiceOf(null)])
+      ;(controller as any).practicesRepository = { createQueryBuilder: jest.fn(() => builder) }
+    })
+
+    it('serializes deletedAt with includeInactive and strips excluded fields', async () => {
+      const response = await app.inject({ method: 'GET', url: '/admin/practices?includeInactive=true' })
+
+      expect(response.statusCode).toBe(200)
+      const [deleted, active] = response.json().data
+      expect(deleted.deletedAt).toBe(deletedAt.toISOString())
+      expect(active.deletedAt).toBeNull()
+      for (const practice of [deleted, active]) {
+        expect(practice).not.toHaveProperty('organizationId')
+        expect(practice.organization).not.toHaveProperty('ownerId')
+        expect(practice.organization).not.toHaveProperty('testKey')
+        expect(practice.organization).not.toHaveProperty('prodKey')
+      }
+    })
+
+    it('still omits deletedAt and excluded fields by default', async () => {
+      const response = await app.inject({ method: 'GET', url: '/admin/practices' })
+
+      expect(response.statusCode).toBe(200)
+      const [practice] = response.json().data
+      expect(practice).not.toHaveProperty('deletedAt')
+      expect(practice).not.toHaveProperty('organizationId')
+      expect(practice.organization).not.toHaveProperty('ownerId')
+      expect(practice.organization).not.toHaveProperty('testKey')
+      expect(practice.organization).not.toHaveProperty('prodKey')
     })
   })
 })

@@ -50,6 +50,27 @@ export function resolveBoundedDateRange (
   return { start, end }
 }
 
+export function resolveOptionalDateRange (
+  startDate?: string,
+  endDate?: string
+): { start?: Date, end?: Date } {
+  const start = startDate !== undefined ? new Date(startDate) : undefined
+  if (start !== undefined && Number.isNaN(start.getTime())) {
+    throw new BadRequestException('Invalid startDate')
+  }
+
+  const end = endDate !== undefined ? new Date(endDate) : undefined
+  if (end !== undefined && Number.isNaN(end.getTime())) {
+    throw new BadRequestException('Invalid endDate')
+  }
+
+  if (start !== undefined && end !== undefined && start.getTime() > end.getTime()) {
+    throw new BadRequestException('startDate must be before or equal to endDate')
+  }
+
+  return { start, end }
+}
+
 export function getStatusRanges (statusCodes: string[]): Array<[number, number]> {
   const statusMap: { [key: string]: [number, number] } = {
     '2xx': [200, 299],

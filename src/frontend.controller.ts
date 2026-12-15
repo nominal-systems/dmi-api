@@ -1,4 +1,4 @@
-import { Controller, Get, Res, UseGuards } from '@nestjs/common'
+import { Controller, Get, NotFoundException, Res, UseGuards } from '@nestjs/common'
 import { join } from 'path'
 import { FastifyReply } from 'fastify'
 import { readFileSync } from 'node:fs'
@@ -96,7 +96,15 @@ export class FrontendController {
     if ((res.request as any)?.__frontendAuthRedirected || res.sent) return
 
     const filePath = join(__dirname, '..', 'public', filename)
-    const fileContent = readFileSync(filePath, 'utf-8')
+    let fileContent: string
+    try {
+      fileContent = readFileSync(filePath, 'utf-8')
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        throw new NotFoundException()
+      }
+      throw err
+    }
     await res.type('text/html').send(fileContent)
   }
 }

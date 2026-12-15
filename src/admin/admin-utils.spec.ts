@@ -8,6 +8,7 @@ import {
   MAX_EVENTS_STATS_RANGE_DAYS,
   MAX_EVENTS_STATS_RANGE_MS,
   resolveBoundedDateRange,
+  resolveOptionalDateRange,
 } from './admin-utils'
 
 describe('resolveBoundedDateRange', () => {
@@ -131,5 +132,43 @@ describe('resolveBoundedDateRange', () => {
       start: new Date(expectedEnd.getTime() - DEFAULT_ACTIVITY_LOG_RANGE_MS),
       end: expectedEnd,
     })
+  })
+})
+
+describe('resolveOptionalDateRange', () => {
+  it('leaves both bounds unset when both dates are omitted', () => {
+    expect(resolveOptionalDateRange()).toEqual({ start: undefined, end: undefined })
+  })
+
+  it('parses only the date that is given', () => {
+    expect(resolveOptionalDateRange('2026-11-01T00:00:00.000Z')).toEqual({
+      start: new Date('2026-11-01T00:00:00.000Z'),
+      end: undefined,
+    })
+    expect(resolveOptionalDateRange(undefined, '2026-12-01T00:00:00.000Z')).toEqual({
+      start: undefined,
+      end: new Date('2026-12-01T00:00:00.000Z'),
+    })
+  })
+
+  it('accepts a range wider than 31 days', () => {
+    const startDate = '2025-12-01T00:00:00.000Z'
+    const endDate = '2026-12-01T00:00:00.000Z'
+
+    expect(resolveOptionalDateRange(startDate, endDate)).toEqual({
+      start: new Date(startDate),
+      end: new Date(endDate),
+    })
+  })
+
+  it('rejects startDate after endDate', () => {
+    expect(() =>
+      resolveOptionalDateRange('2026-10-02T00:00:00.000Z', '2026-10-01T00:00:00.000Z'),
+    ).toThrow(BadRequestException)
+  })
+
+  it('rejects invalid startDate or endDate strings', () => {
+    expect(() => resolveOptionalDateRange('not-a-date')).toThrow(BadRequestException)
+    expect(() => resolveOptionalDateRange(undefined, 'not-a-date')).toThrow(BadRequestException)
   })
 })

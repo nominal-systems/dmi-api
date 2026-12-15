@@ -14,7 +14,7 @@ import { ProviderConfiguration } from '../providers/entities/provider-configurat
 import { Provider } from '../providers/entities/provider.entity'
 import { IntegrationStatus } from './constants/integration-status.enum'
 import { BadGatewayException, BadRequestException, ConflictException, NotFoundException } from '@nestjs/common'
-import { of, throwError } from 'rxjs'
+import { Observable, of } from 'rxjs'
 import { Practice } from '../practices/entities/practice.entity'
 import { IntegrationLogEntry } from './entities/integration-log-entry.entity'
 import {
@@ -425,12 +425,12 @@ describe('IntegrationsService', () => {
         })
       })
 
-      it('records the error of a failed async broker emit on jobs update and rethrows it', async () => {
+      it('resolves without waiting for a never-ending broker emit on jobs update', async () => {
         integrationRepositoryMock.findOne.mockResolvedValue({
           ...baseIntegration,
           status: IntegrationStatus.RUNNING,
         })
-        clientProxyMock.emit.mockReturnValueOnce(throwError(() => new Error('broker down')))
+        clientProxyMock.emit.mockReturnValueOnce(new Observable(() => {}))
 
         await expect(
           integrationsService.update(
@@ -439,14 +439,15 @@ describe('IntegrationsService', () => {
             { integrationOptions: { username: 'user' } },
             admin,
           ),
-        ).rejects.toThrow('broker down')
+        ).resolves.toBeDefined()
 
+        expect(clientProxyMock.emit).toHaveBeenCalledTimes(1)
         expect(integrationLogRepositoryMock.insert).toHaveBeenCalledWith({
           integrationId: 'integration-id',
           action: IntegrationLogAction.UPDATE,
           actorType: IntegrationActorType.ADMIN,
           actor: 'jane.doe',
-          error: 'broker down',
+          error: null,
         })
       })
 
@@ -1171,6 +1172,9 @@ describe('IntegrationsService', () => {
 
       expect(integrationLogRepositoryMock.createQueryBuilder).toHaveBeenCalledWith('entry')
       expect(queryBuilder.withDeleted).toHaveBeenCalledTimes(1)
+      expect(queryBuilder.withDeleted.mock.invocationCallOrder[0]).toBeLessThan(
+        queryBuilder.leftJoin.mock.invocationCallOrder[0],
+      )
       expect(queryBuilder.leftJoin.mock.calls).toEqual([
         ['entry.integration', 'integration'],
         ['integration.practice', 'practice'],
@@ -1187,6 +1191,41 @@ describe('IntegrationsService', () => {
       expect(queryBuilder.offset).toHaveBeenCalledWith(0)
       expect(queryBuilder.limit).toHaveBeenCalledWith(10)
       expect(queryBuilder.getRawMany).toHaveBeenCalledTimes(1)
+    })
+
+    it('leaves the dates unbounded when omitted with an integrationId', async () => {
+      await integrationsService.findActivityLog(
+        filtersOf({
+          startDate: undefined,
+          endDate: undefined,
+          integrationId: '0b3f8a3e-3c31-4d1a-9a2b-9a7c2b3c4d5e',
+        }),
+      )
+
+      expect(queryBuilder.where).not.toHaveBeenCalled()
+      expect(queryBuilder.andWhere).toHaveBeenCalledWith('entry.integrationId = :integrationId', {
+        integrationId: '0b3f8a3e-3c31-4d1a-9a2b-9a7c2b3c4d5e',
+      })
+    })
+
+    it('filters only from startDate when endDate is omitted', async () => {
+      const startDate = new Date('2026-11-01T00:00:00.000Z')
+
+      await integrationsService.findActivityLog(
+        filtersOf({ startDate, endDate: undefined }),
+      )
+
+      expect(queryBuilder.where).toHaveBeenCalledWith('entry.createdAt >= :startDate', { startDate })
+    })
+
+    it('filters only up to endDate when startDate is omitted', async () => {
+      const endDate = new Date('2026-12-01T00:00:00.000Z')
+
+      await integrationsService.findActivityLog(
+        filtersOf({ startDate: undefined, endDate }),
+      )
+
+      expect(queryBuilder.where).toHaveBeenCalledWith('entry.createdAt <= :endDate', { endDate })
     })
 
     it('selects only the columns the page reads, never the ones that decrypt', async () => {

@@ -9,7 +9,6 @@ import {
 } from '@nestjs/common'
 import { ConfigService } from '@nestjs/config'
 import { ClientProxy } from '@nestjs/microservices'
-import { lastValueFrom } from 'rxjs'
 import { InjectRepository } from '@nestjs/typeorm'
 import { FindManyOptions, In, Repository } from 'typeorm'
 import { FindOneOfTypeOptions, toFindOneOptions } from '../common/typings/find-one-of-type-options.interface'
@@ -98,8 +97,8 @@ export interface EnsureStatusSummary {
 
 /** The filters of the global activity log (#435). */
 export interface ActivityLogFilters {
-  startDate: Date
-  endDate: Date
+  startDate?: Date
+  endDate?: Date
   page: number
   limit: number
   practices?: string[]
@@ -611,10 +610,17 @@ export class IntegrationsService {
       .leftJoin('integration.practice', 'practice')
       .leftJoin('practice.organization', 'organization')
       .leftJoin('integration.providerConfiguration', 'providerConfiguration')
-      .where('entry.createdAt >= :startDate AND entry.createdAt <= :endDate', {
+
+    if (filters.startDate !== undefined && filters.endDate !== undefined) {
+      queryBuilder.where('entry.createdAt >= :startDate AND entry.createdAt <= :endDate', {
         startDate: filters.startDate,
         endDate: filters.endDate,
       })
+    } else if (filters.startDate !== undefined) {
+      queryBuilder.where('entry.createdAt >= :startDate', { startDate: filters.startDate })
+    } else if (filters.endDate !== undefined) {
+      queryBuilder.where('entry.createdAt <= :endDate', { endDate: filters.endDate })
+    }
 
     // Empty filters never reach IN (): MySQL rejects it, and nothing is being filtered out
     if (filters.practices !== undefined && filters.practices.length > 0) {
@@ -817,10 +823,7 @@ export class IntegrationsService {
         },
       },
     })
-    const emitted$ = this.client.emit(messagePattern, message)
-    if (emitted$ != null) {
-      await lastValueFrom(emitted$, { defaultValue: undefined })
-    }
+    this.client.emit(messagePattern, message)
     this.logger.log(`Updated integration ${integrationId}`)
   }
 
